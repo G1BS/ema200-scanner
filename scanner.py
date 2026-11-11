@@ -106,14 +106,17 @@ def evaluate(data: dict[str, pd.DataFrame]) -> pd.DataFrame:
 def notify(names: list[str], asof):
     tok, chat = os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
     if not (tok and chat):
-        return
+        return True
     text = f"NSE stocks within ±{BAND*100:.0f}% of 200 EMA ({asof}): {len(names)}\n" + ", ".join(names)
+    ok = True
     for i in range(0, len(text), 4000):
         try:
-            requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
-                          json={"chat_id": chat, "text": text[i:i + 4000]}, timeout=20).raise_for_status()
-        except Exception as e:
-            log.error("telegram failed: %s", e)
+            retry(lambda: requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
+                  json={"chat_id": chat, "text": text[i:i + 4000]}, timeout=20).raise_for_status())
+        except Exception:
+            log.error("telegram alert failed")   # no exception text: URL contains the bot token
+            ok = False
+    return ok
 
 
 def main() -> int:
@@ -131,8 +134,7 @@ def main() -> int:
             f.write(", ".join(names) if names else "None")
     log.info("%d stocks near 200 EMA as of %s", len(names), asof)
     print("\n".join(names))
-    notify(names, asof)
-    return 0
+    return 0 if notify(names, asof) else 3   # non-zero -> run fails -> GitHub emails you
 
 
 if __name__ == "__main__":
