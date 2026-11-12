@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """NSE 200-EMA proximity scanner. Prints/saves names of stocks within +/-BAND of 200 EMA."""
-import io, os, sys, time, logging, datetime as dt
+import io, os, re, sys, time, logging, datetime as dt
 from pathlib import Path
 import pandas as pd
 import requests
@@ -29,6 +29,7 @@ RSI_MIN = float(os.getenv("RSI_MIN", 50))
 MACD_LOOKBACK = int(os.getenv("MACD_LOOKBACK", 5))      # bullish cross within N bars
 BREAKOUT_LOOKBACK = int(os.getenv("BREAKOUT_LOOKBACK", 10))  # was below EMA within N bars
 SECTOR_MIN = int(os.getenv("SECTOR_MIN", 3))            # >=N bullish stocks => hot sector
+PICK_SCORE = int(os.getenv("PICK_SCORE", 3))
 MAX_DE = float(os.getenv("MAX_DE", 100))                # yfinance debtToEquity is in % (100 = 1.0x)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -253,23 +254,43 @@ def notify_photos(pngs: list[bytes], caption: str) -> bool:
     tok, chat = os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
     if not (tok and chat):
         return True
-    import json
-    media = [{"type": "photo", "media": f"attach://p{i}"} for i in range(len(pngs))]
-    media[0]["caption"] = caption
-    files = {f"p{i}": (f"p{i}.png", b, "image/png") for i, b in enumerate(pngs)}
     for attempt in range(3):
         try:
-            r = requests.post(f"https://api.telegram.org/bot{tok}/sendMediaGroup",
-                              data={"chat_id": chat, "media": json.dumps(media)}, files=files, timeout=60)
+            r = requests.post(f"https://api.telegram.org/bot{tok}/sendPhoto",
+                              data={"chat_id": chat, "caption": caption},
+                              files={"photo": ("radar.png", pngs[0], "image/png")}, timeout=60)
             if r.ok:
+                p = r.json()["result"]["photo"][-1]
+                NOTE[0] = f"photo stored {p['width']}x{p['height']}"
                 return True
-            NOTE[0] = f"photos {r.status_code}: {r.text[:100]}"
+            NOTE[0] = f"photo {r.status_code}: {r.text[:100]}"
             if r.status_code < 500 and r.status_code != 429:
                 break
         except Exception as e:
-            NOTE[0] = f"photos {type(e).__name__}"
+            NOTE[0] = f"photo {type(e).__name__}"
         time.sleep(3 * (attempt + 1))
     return False
+
+
+def copy_lists(res: pd.DataFrame) -> list[str]:
+    """Tap-to-copy TradingView symbol lists (picks first, then everything)."""
+    tv = lambda d: ",".join("NSE:" + re.sub(r"[&-]", "_", s) for s in d["symbol"])
+    picks = res[res["score"] >= PICK_SCORE]
+    blocks = []
+    for title, d in ((f"Picks (score {PICK_SCORE}+ of 5)", picks), ("All near EMA", res)):
+        if len(d) and not (title == "All near EMA" and len(d) == len(picks)):
+            blocks.append((f"{title} · {len(d)} stocks", tv(d)))
+    msgs = []
+    for title, body in blocks:
+        parts, cur = [], ""
+        for sym in body.split(","):
+            if len(cur) + len(sym) + 1 > 3500:
+                parts.append(cur); cur = ""
+            cur += ("," if cur else "") + sym
+        parts.append(cur)
+        for i, p in enumerate(parts):
+            msgs.append(f"<b>{title}{f' ({i+1}/{len(parts)})' if len(parts) > 1 else ''}</b>\n<code>{p}</code>")
+    return msgs
 
 
 def nifty_vs_ema():
@@ -331,7 +352,8 @@ def main() -> int:
     STAGE[0] = "notify"
     cap = f"200 EMA Radar · {asof} · {len(res)} stocks within ±{BAND*100:.0f}% of the EMA"
     if pngs and notify_photos(pngs, cap):
-        return 4 if failed else 0
+        copied = all([notify(m) for m in copy_lists(res)])
+        return 7 if not copied else 4 if failed else 0
     sent = notify(build_message(res, asof, failed))   # text fallback keeps the alert flowing
     if not sent:
         return 3

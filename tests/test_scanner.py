@@ -75,7 +75,10 @@ class T(unittest.TestCase):
         res = scanner.enrich(res)
         order = [n for n, _ in scanner.SEGMENTS] + [scanner.OTHER]
         pngs = dashboard.render_all(res, scanner.spark(data, res, order), {"breadth": .5, "nifty": None}, "2026-11-12", 5, order)
-        self.assertGreaterEqual(len(pngs), 2)
+        self.assertEqual(len(pngs), 1)
+        m = scanner.copy_lists(res)
+        self.assertTrue(m and all(x.count("<code>") == 1 and len(x) < 4000 for x in m))
+        self.assertEqual(scanner.copy_lists(res.assign(symbol="M&M", score=5).head(1))[0].count("NSE:M_M"), 1)
         self.assertTrue(all(p[:4] == b"\x89PNG" for p in pngs))
         self.assertTrue(res["rs"].between(1, 99).all())
 
