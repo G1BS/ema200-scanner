@@ -25,6 +25,11 @@ SEGMENTS = [  # priority order: first match wins
     ("Microcap 250", "ind_niftymicrocap250_list.csv"),
 ]
 OTHER = "Others"
+RSI_MIN = float(os.getenv("RSI_MIN", 50))
+MACD_LOOKBACK = int(os.getenv("MACD_LOOKBACK", 5))      # bullish cross within N bars
+BREAKOUT_LOOKBACK = int(os.getenv("BREAKOUT_LOOKBACK", 10))  # was below EMA within N bars
+SECTOR_MIN = int(os.getenv("SECTOR_MIN", 3))            # >=N bullish stocks => hot sector
+MAX_DE = float(os.getenv("MAX_DE", 100))                # yfinance debtToEquity is in % (100 = 1.0x)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("ema200")
@@ -109,6 +114,23 @@ def download(symbols: list[str]) -> dict[str, pd.DataFrame]:
     return out
 
 
+def rsi(close: pd.Series, n: int = 14) -> float:
+    d = close.diff()
+    up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+    dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+    r = 100 - 100 / (1 + up / dn)
+    v = float(r.iloc[-1])
+    return 50.0 if v != v else v          # NaN (flat series) -> neutral
+
+
+def macd_bull(close: pd.Series) -> bool:
+    """MACD(12,26,9) crossed above signal within MACD_LOOKBACK bars and is still above."""
+    m = close.ewm(span=12, adjust=False).mean() - close.ewm(span=26, adjust=False).mean()
+    h = m - m.ewm(span=9, adjust=False).mean()
+    cross = (h > 0) & (h.shift(1) <= 0)
+    return bool(cross.tail(MACD_LOOKBACK).any() and h.iloc[-1] > 0)
+
+
 def evaluate(data: dict[str, pd.DataFrame], seg: dict[str, str] | None = None) -> pd.DataFrame:
     seg = seg or {}
     if not data:
@@ -124,10 +146,14 @@ def evaluate(data: dict[str, pd.DataFrame], seg: dict[str, str] | None = None) -
             continue
         if MIN_AVG_VALUE and float((close * d["Volume"]).tail(20).mean()) < MIN_AVG_VALUE:
             continue
-        ema = float(close.ewm(span=EMA_SPAN, adjust=False).mean().iloc[-1])
+        ema_s = close.ewm(span=EMA_SPAN, adjust=False).mean()
+        ema = float(ema_s.iloc[-1])
         dist = last / ema - 1
         if abs(dist) <= BAND:
-            rows.append({"symbol": sym, "segment": seg.get(sym, OTHER), "close": round(last, 2), "ema200": round(ema, 2),
+            prev = (close < ema_s).tail(BREAKOUT_LOOKBACK + 1).iloc[:-1]
+            rows.append({"symbol": sym, "segment": seg.get(sym, OTHER),
+                         "rsi": round(rsi(close), 1), "macd_bull": macd_bull(close),
+                         "breakout": bool(last > ema and prev.any()), "close": round(last, 2), "ema200": round(ema, 2),
                          "pct_from_ema": round(dist * 100, 2), "date": d.index[-1].date()})
     df = pd.DataFrame(rows)
     if len(df):
@@ -135,16 +161,59 @@ def evaluate(data: dict[str, pd.DataFrame], seg: dict[str, str] | None = None) -
     return df
 
 
+def fetch_info(sym: str) -> dict:
+    import yfinance as yf
+    try:
+        i = retry(lambda: yf.Ticker(sym + ".NS").info, tries=2, delay=2)
+        return {"sector": i.get("sector"), "eg": i.get("earningsGrowth"), "de": i.get("debtToEquity")}
+    except Exception:
+        return {}
+
+
+def enrich(res: pd.DataFrame) -> pd.DataFrame:
+    """Add sector, fundamentals flag, hot-sector flag and a 0-5 score; rank by score."""
+    if res.empty:
+        return res
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(8) as ex:
+        info = dict(zip(res["symbol"], ex.map(fetch_info, res["symbol"])))
+    res["sector"] = [info[s].get("sector") or "n/a" for s in res["symbol"]]
+
+    def fund(s, sec):
+        eg, de = info[s].get("eg"), info[s].get("de")
+        if eg is None:
+            return None                                   # unknown
+        debt_ok = sec == "Financial Services" or de is None or de < MAX_DE   # D/E not meaningful for lenders
+        return bool(eg > 0 and debt_ok)
+    res["fund_ok"] = [fund(s, sec) for s, sec in zip(res["symbol"], res["sector"])]
+    bull = res[(res["close"] > res["ema200"]) & (res["rsi"] > RSI_MIN) & (res["sector"] != "n/a")]
+    cnt = bull["sector"].value_counts()
+    res["sector_hot"] = res["sector"].map(lambda x: bool(cnt.get(x, 0) >= SECTOR_MIN))
+    res["score"] = ((res["rsi"] > RSI_MIN).astype(int) + res["macd_bull"].astype(int) + res["breakout"].astype(int)
+                    + (res["fund_ok"] == True).astype(int) + res["sector_hot"].astype(int))
+    res["abs_pct"] = res["pct_from_ema"].abs()
+    return res.sort_values(["score", "abs_pct"], ascending=[False, True]).drop(columns="abs_pct").reset_index(drop=True)
+
+
+def tags(r) -> str:
+    return ("B" if r.breakout else "-") + ("M" if r.macd_bull else "-") + ("F" if r.fund_ok else "-") + ("S" if r.sector_hot else "-")
+
+
 def build_message(res: pd.DataFrame, asof, failed: list[str]) -> str:
     from html import escape
     order = [n for n, _ in SEGMENTS] + [OTHER]
-    out = [f"<b>NSE · within ±{BAND*100:.0f}% of 200 EMA</b>", f"{asof} · {len(res)} stocks · top {TOP_N} per segment (closest first)"]
+    out = [f"<b>NSE · within ±{BAND*100:.0f}% of 200 EMA</b>", f"{asof} · {len(res)} stocks · top {TOP_N} per segment (best-confirmed first)"]
     for name in order:
         g = res[res["segment"] == name] if len(res) else res
         if not len(g):
             continue
-        rows = "\n".join(f"{r.symbol[:12]:<12} {r.close:>9,.1f} {r.pct_from_ema:+6.2f}%" for r in g.head(TOP_N).itertuples())
+        rows = "\n".join(f"{r.symbol[:11]:<11}{r.close:>9,.1f} {r.pct_from_ema:+5.1f}% {r.rsi:>3.0f} {tags(r)}" for r in g.head(TOP_N).itertuples())
         out.append(f"\n<b>{escape(name)}</b> ({len(g)})\n<pre>{escape(rows)}</pre>")
+    if len(res) and "sector_hot" in res:
+        hot = res[res["sector_hot"]]["sector"].value_counts()
+        if len(hot):
+            out.append("\n🔥 Hot sectors: " + ", ".join(f"{escape(k)} ({v})" for k, v in hot.items()))
+    out.append("\nCols: close · %vs EMA · RSI · tags\nB=fresh breakout ≤10d  M=MACD bull cross ≤5d\nF=earnings↑ & D/E<1  S=hot sector (≥3 bullish)")
     if failed:
         out.append("\n⚠️ segment list unavailable: " + ", ".join(failed) + " (stocks shown under Others)")
     return "\n".join(out)
@@ -169,7 +238,7 @@ def main() -> int:
         log.error("only %d symbols fetched; aborting", len(data))
         return 1
     seg, failed = load_segments()
-    res = evaluate(data, seg)
+    res = enrich(evaluate(data, seg))
     asof = max(d.index[-1] for d in data.values()).date()
     names = res["symbol"].tolist() if len(res) else []
     summary = os.getenv("GITHUB_STEP_SUMMARY")
@@ -177,8 +246,9 @@ def main() -> int:
         with open(summary, "a") as f:
             f.write(f"### {len(names)} NSE stocks within ±{BAND*100:.0f}% of 200 EMA ({asof})\n\n")
             if len(res):
-                for name, g in res.groupby("segment", sort=False):
-                    f.write(f"**{name}** ({len(g)}): " + ", ".join(g["symbol"]) + "\n\n")
+                f.write("| Symbol | Segment | Sector | Close | %EMA | RSI | Tags |\n|---|---|---|---|---|---|---|\n")
+                for r in res.itertuples():
+                    f.write(f"| {r.symbol} | {r.segment} | {r.sector} | {r.close} | {r.pct_from_ema} | {r.rsi} | {tags(r)} |\n")
             if failed:
                 f.write("Segment lists failed: " + ", ".join(failed))
     log.info("%d stocks near 200 EMA as of %s; segments failed: %s", len(names), asof, failed)

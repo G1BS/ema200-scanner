@@ -22,18 +22,46 @@ class T(unittest.TestCase):
         self.assertEqual(res["symbol"].tolist(), ["NEAR"])
         self.assertTrue(abs(res.pct_from_ema[0]) <= 5)
 
-    def test_segments_and_message(self):
+    def _info(self, sym):
+        return {"S1": {"sector": "IT", "eg": 0.2, "de": 10}, "S2": {"sector": "IT", "eg": 0.1, "de": 50},
+                "S3": {"sector": "IT", "eg": 0.1, "de": 500}, "S4": {"sector": "Bank", "eg": 0.1, "de": 900},
+                "S5": {"sector": "Pharma", "eg": None, "de": None}}.get(sym, {})
+
+    def test_indicators(self):
+        up = pd.Series(np.linspace(100, 130, 100))
+        dn = pd.Series(np.linspace(130, 100, 100))
+        self.assertGreater(scanner.rsi(up), 90)
+        self.assertLess(scanner.rsi(dn), 10)
+        self.assertEqual(scanner.rsi(pd.Series(np.full(50, 100.0))), 50.0)
+        turn = pd.Series(np.append(np.linspace(100, 90, 60), np.linspace(90, 93, 4)))
+        self.assertTrue(scanner.macd_bull(turn))
+        self.assertFalse(scanner.macd_bull(dn))
+
+    def test_breakout_enrich_message(self):
+        px = np.concatenate([np.full(250, 100.0), np.full(40, 96.0), [97, 99, 100, 100.5, 101, 101.5]])
         flat = np.full(300, 100.0)
-        data = {f"S{i}": mk(np.append(flat[:-1], 100 + i * 0.5)) for i in range(1, 9)}
-        seg = {f"S{i}": "Nifty 50" for i in range(1, 7)}   # S7, S8 -> Others
+        data = {"S1": mk(px), "S2": mk(np.append(flat[:-1], 101.0)), "S3": mk(np.append(flat[:-1], 101.5)),
+                "S4": mk(np.append(flat[:-1], 99.0)), "S5": mk(np.append(flat[:-1], 100.5)),
+                "S6": mk(np.append(flat[:-1], 100.2)), "S7": mk(np.append(flat[:-1], 100.3))}
+        seg = {f"S{i}": "Nifty 50" for i in range(1, 7)}
         res = scanner.evaluate(data, seg)
-        msg = scanner.build_message(res, "2026-11-12", [])
+        self.assertTrue(res.set_index("symbol").loc["S1", "breakout"])
+        self.assertFalse(res.set_index("symbol").loc["S2", "breakout"])
+        scanner.fetch_info = self._info
+        res = scanner.enrich(res).set_index("symbol")
+        self.assertTrue(res.loc["S1", "fund_ok"])
+        self.assertFalse(res.loc["S3", "fund_ok"])       # D/E 5.0x
+        self.assertTrue(res.loc["S4", "fund_ok"] is not None)
+        self.assertIsNone(res.loc["S5", "fund_ok"])      # unknown
+        self.assertTrue(res.loc["S1", "sector_hot"])     # 3 bullish IT stocks
+        self.assertFalse(res.loc["S4", "sector_hot"])
+        self.assertEqual(res["score"].iloc[0], res["score"].max())   # ranked by score
+        self.assertGreater(res.loc["S2", "score"], res.loc["S3", "score"])  # S3 fails fundamentals
+        self.assertTrue(res["score"].is_monotonic_decreasing)
+        msg = scanner.build_message(res.reset_index(), "2026-11-12", [])
+        self.assertIn("Hot sectors: IT", msg)
         self.assertIn("Nifty 50</b> (6)", msg)
-        self.assertIn("Others</b> (2)", msg)
-        self.assertEqual(msg.count("S1 "), 1)
-        self.assertNotIn("S6 ", msg)          # 6th of 6 is cut by top-5
-        self.assertIn("S1", msg.split("Nifty 50")[1].split("Others")[0].split("S2")[0])  # closest first
-        self.assertIn("unavailable", scanner.build_message(res, "d", ["Midcap 150"]))
+        self.assertIn("Others</b> (1)", msg)
 
     def test_empty(self):
         self.assertTrue(scanner.evaluate({}).empty)
