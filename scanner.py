@@ -8,7 +8,7 @@ import requests
 # ---- Config (override via env) ----
 BAND = float(os.getenv("BAND", 0.05))            # +/-5%
 EMA_SPAN = int(os.getenv("EMA_SPAN", 200))
-MIN_BARS = int(os.getenv("MIN_BARS", 250))        # history needed for a converged EMA
+MIN_BARS = int(os.getenv("MIN_BARS", 260))        # >=253 bars: converged EMA + 12-month RS
 MIN_PRICE = float(os.getenv("MIN_PRICE", 10))     # skip penny stocks
 MIN_AVG_VALUE = float(os.getenv("MIN_AVG_VALUE", 1e6))  # INR, 20d avg traded value; 0 = off
 MAX_STALE_DAYS = 5                                # drop suspended/delisted tickers
@@ -131,8 +131,13 @@ def macd_bull(close: pd.Series) -> bool:
     return bool(cross.tail(MACD_LOOKBACK).any() and h.iloc[-1] > 0)
 
 
+STATS: dict = {}
+RS_WEIGHTS = ((63, 0.4), (126, 0.2), (189, 0.2), (252, 0.2))   # 3/6/9/12-month, IBD-style
+
+
 def evaluate(data: dict[str, pd.DataFrame], seg: dict[str, str] | None = None) -> pd.DataFrame:
     seg = seg or {}
+    STATS.clear(); STATS.update(n=0, above=0, raw={})
     if not data:
         return pd.DataFrame()
     latest = max(d.index[-1] for d in data.values())
@@ -149,6 +154,9 @@ def evaluate(data: dict[str, pd.DataFrame], seg: dict[str, str] | None = None) -
         ema_s = close.ewm(span=EMA_SPAN, adjust=False).mean()
         ema = float(ema_s.iloc[-1])
         dist = last / ema - 1
+        STATS["n"] += 1
+        STATS["above"] += int(last > ema)
+        STATS["raw"][sym] = sum(w * (last / float(close.iloc[-1 - p]) - 1) for p, w in RS_WEIGHTS)
         if abs(dist) <= BAND:
             prev = (close < ema_s).tail(BREAKOUT_LOOKBACK + 1).iloc[:-1]
             rows.append({"symbol": sym, "segment": seg.get(sym, OTHER),
@@ -157,6 +165,8 @@ def evaluate(data: dict[str, pd.DataFrame], seg: dict[str, str] | None = None) -
                          "pct_from_ema": round(dist * 100, 2), "date": d.index[-1].date()})
     df = pd.DataFrame(rows)
     if len(df):
+        rs = (pd.Series(STATS["raw"]).rank(pct=True) * 98 + 1).round()   # 1..99 vs whole scanned universe
+        df["rs"] = df["symbol"].map(rs).astype(int)
         df = df.reindex(df["pct_from_ema"].abs().sort_values().index).reset_index(drop=True)
     return df
 
@@ -239,6 +249,47 @@ def notify(text: str) -> bool:
     return False
 
 
+def notify_photos(pngs: list[bytes], caption: str) -> bool:
+    tok, chat = os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
+    if not (tok and chat):
+        return True
+    import json
+    media = [{"type": "photo", "media": f"attach://p{i}"} for i in range(len(pngs))]
+    media[0]["caption"] = caption
+    files = {f"p{i}": (f"p{i}.png", b, "image/png") for i, b in enumerate(pngs)}
+    for attempt in range(3):
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{tok}/sendMediaGroup",
+                              data={"chat_id": chat, "media": json.dumps(media)}, files=files, timeout=60)
+            if r.ok:
+                return True
+            NOTE[0] = f"photos {r.status_code}: {r.text[:100]}"
+            if r.status_code < 500 and r.status_code != 429:
+                break
+        except Exception as e:
+            NOTE[0] = f"photos {type(e).__name__}"
+        time.sleep(3 * (attempt + 1))
+    return False
+
+
+def nifty_vs_ema():
+    try:
+        import yfinance as yf
+        d = retry(lambda: yf.download("^NSEI", period="2y", interval="1d", auto_adjust=True, progress=False))["Close"].squeeze().dropna()
+        return float(d.iloc[-1] / d.ewm(span=EMA_SPAN, adjust=False).mean().iloc[-1] - 1)
+    except Exception:
+        return None
+
+
+def spark(data, res, order) -> dict:
+    out = {}
+    for name in order:
+        for sym in res[res["segment"] == name].head(TOP_N)["symbol"]:
+            c = data[sym]["Close"]
+            out[sym] = (c.tail(90).to_numpy(), c.ewm(span=EMA_SPAN, adjust=False).mean().tail(90).to_numpy())
+    return out
+
+
 STAGE = ["init"]
 NOTE = [""]
 
@@ -260,17 +311,33 @@ def main() -> int:
         with open(summary, "a") as f:
             f.write(f"### {len(names)} NSE stocks within ±{BAND*100:.0f}% of 200 EMA ({asof})\n\n")
             if len(res):
-                f.write("| Symbol | Segment | Sector | Close | %EMA | RSI | Tags |\n|---|---|---|---|---|---|---|\n")
+                f.write("| Symbol | Segment | Sector | Close | %EMA | RS | RSI | Tags |\n|---|---|---|---|---|---|---|---|\n")
                 for r in res.itertuples():
-                    f.write(f"| {r.symbol} | {r.segment} | {r.sector} | {r.close} | {r.pct_from_ema} | {r.rsi} | {tags(r)} |\n")
+                    f.write(f"| {r.symbol} | {r.segment} | {r.sector} | {r.close} | {r.pct_from_ema} | {r.rs} | {r.rsi} | {tags(r)} |\n")
             if failed:
                 f.write("Segment lists failed: " + ", ".join(failed))
     log.info("%d stocks near 200 EMA as of %s; segments failed: %s", len(names), asof, failed)
+    order = [n for n, _ in SEGMENTS] + [OTHER]
+    pngs = None
+    if len(res):
+        STAGE[0] = "render"
+        try:
+            import dashboard
+            stats = {"breadth": STATS["above"] / STATS["n"] if STATS["n"] else None, "nifty": nifty_vs_ema()}
+            pngs = dashboard.render_all(res, spark(data, res, order), stats, asof, TOP_N, order)
+        except Exception as e:
+            NOTE[0] = f"render {type(e).__name__}: {str(e)[:80]}"
+            log.exception("render failed")
     STAGE[0] = "notify"
-    sent = notify(build_message(res, asof, failed))
-    if failed:
-        return 4   # fail run -> GitHub emails you; alert already sent
-    return 0 if sent else 3
+    cap = f"200 EMA Radar · {asof} · {len(res)} stocks within ±{BAND*100:.0f}% of the EMA"
+    if pngs and notify_photos(pngs, cap):
+        return 4 if failed else 0
+    sent = notify(build_message(res, asof, failed))   # text fallback keeps the alert flowing
+    if not sent:
+        return 3
+    if not len(res):
+        return 4 if failed else 0
+    return 5 if pngs is None else 6   # 5 = render failed, 6 = photo send failed (text sent instead)
 
 
 def run() -> int:

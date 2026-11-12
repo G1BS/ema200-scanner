@@ -66,6 +66,19 @@ class T(unittest.TestCase):
         self.assertIn("Nifty 50</b> (6)", msg)
         self.assertIn("Others</b> (1)", msg)
 
+    def test_render_png(self):
+        import dashboard
+        rng = np.random.default_rng(1)
+        data = {f"S{i}": mk(100 * np.exp(np.cumsum(rng.normal(0, .01, 300)))) for i in range(1, 30)}
+        res = scanner.evaluate(data, {f"S{i}": "Nifty 50" for i in range(1, 15)})
+        scanner.fetch_info = lambda s: {"sector": "IT", "eg": .1, "de": 10}
+        res = scanner.enrich(res)
+        order = [n for n, _ in scanner.SEGMENTS] + [scanner.OTHER]
+        pngs = dashboard.render_all(res, scanner.spark(data, res, order), {"breadth": .5, "nifty": None}, "2026-11-12", 5, order)
+        self.assertGreaterEqual(len(pngs), 2)
+        self.assertTrue(all(p[:4] == b"\x89PNG" for p in pngs))
+        self.assertTrue(res["rs"].between(1, 99).all())
+
     def test_empty(self):
         self.assertTrue(scanner.evaluate({}).empty)
 
