@@ -196,7 +196,7 @@ def enrich(res: pd.DataFrame) -> pd.DataFrame:
 
 
 def tags(r) -> str:
-    return ("B" if r.breakout else "-") + ("M" if r.macd_bull else "-") + ("F" if r.fund_ok else "-") + ("S" if r.sector_hot else "-")
+    return ("B" if r.breakout else "-") + ("M" if r.macd_bull else "-") + ("F" if r.fund_ok == True else "-")  # noqa: E712 + ("S" if r.sector_hot else "-")
 
 
 def build_message(res: pd.DataFrame, asof, failed: list[str]) -> str:
@@ -232,12 +232,18 @@ def notify(text: str) -> bool:
         return False
 
 
+STAGE = ["init"]
+
+
 def main() -> int:
+    STAGE[0] = "universe+download"
     data = download(load_universe())
     if len(data) < 500:   # sanity guard against data-source outage
         log.error("only %d symbols fetched; aborting", len(data))
         return 1
+    STAGE[0] = "segments"
     seg, failed = load_segments()
+    STAGE[0] = "evaluate+enrich"
     res = enrich(evaluate(data, seg))
     asof = max(d.index[-1] for d in data.values()).date()
     names = res["symbol"].tolist() if len(res) else []
@@ -252,11 +258,29 @@ def main() -> int:
             if failed:
                 f.write("Segment lists failed: " + ", ".join(failed))
     log.info("%d stocks near 200 EMA as of %s; segments failed: %s", len(names), asof, failed)
+    STAGE[0] = "notify"
     sent = notify(build_message(res, asof, failed))
     if failed:
         return 4   # fail run -> GitHub emails you; alert already sent
     return 0 if sent else 3
 
 
+def run() -> int:
+    rc, err = 0, ""
+    try:
+        rc = main()
+    except Exception as e:
+        rc, err = 1, f"{type(e).__name__}: {e}"
+        log.exception("fatal")
+    for secret in (os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")):
+        if secret:
+            err = err.replace(secret, "***")
+    out = os.getenv("GITHUB_OUTPUT")
+    if out:   # surfaced in the workflow step name for quick triage
+        with open(out, "a") as f:
+            f.write("diag=" + f"rc={rc} stage={STAGE[0]} {err}".replace("\n", " ")[:200] + "\n")
+    return rc
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run())
