@@ -213,7 +213,7 @@ def build_message(res: pd.DataFrame, asof, failed: list[str]) -> str:
         hot = res[res["sector_hot"]]["sector"].value_counts()
         if len(hot):
             out.append("\n🔥 Hot sectors: " + ", ".join(f"{escape(k)} ({v})" for k, v in hot.items()))
-    out.append("\nCols: close · %vs EMA · RSI · tags\nB=fresh breakout ≤10d  M=MACD bull cross ≤5d\nF=earnings↑ & D/E<1  S=hot sector (≥3 bullish)")
+    out.append("\nCols: close · %vs EMA · RSI · tags\nB=fresh breakout ≤10d  M=MACD bull cross ≤5d\nF=earnings↑ &amp; D/E below 1  S=hot sector (3+ bullish)")
     if failed:
         out.append("\n⚠️ segment list unavailable: " + ", ".join(failed) + " (stocks shown under Others)")
     return "\n".join(out)
@@ -223,16 +223,24 @@ def notify(text: str) -> bool:
     tok, chat = os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
     if not (tok and chat):
         return True
-    try:
-        retry(lambda: requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
-              json={"chat_id": chat, "text": text[:4000], "parse_mode": "HTML"}, timeout=20).raise_for_status())
-        return True
-    except Exception:
-        log.error("telegram alert failed")   # no exception text: URL contains the bot token
-        return False
+    for attempt in range(3):
+        try:
+            r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
+                              json={"chat_id": chat, "text": text[:4000], "parse_mode": "HTML"}, timeout=20)
+            if r.ok:
+                return True
+            NOTE[0] = f"telegram {r.status_code}: {r.text[:120]}"   # API body never contains the token
+            if r.status_code < 500 and r.status_code != 429:
+                break                                               # client error: retrying won't help
+        except Exception as e:
+            NOTE[0] = f"telegram {type(e).__name__}"                # no str(e): URL contains the token
+        time.sleep(3 * (attempt + 1))
+    log.error("telegram alert failed: %s", NOTE[0])
+    return False
 
 
 STAGE = ["init"]
+NOTE = [""]
 
 
 def main() -> int:
@@ -278,7 +286,7 @@ def run() -> int:
     out = os.getenv("GITHUB_OUTPUT")
     if out:   # surfaced in the workflow step name for quick triage
         with open(out, "a") as f:
-            f.write("diag=" + f"rc={rc} stage={STAGE[0]} {err}".replace("\n", " ")[:200] + "\n")
+            f.write("diag=" + f"rc={rc} stage={STAGE[0]} {err} {NOTE[0]}".replace("\n", " ")[:200] + "\n")
     return rc
 
 

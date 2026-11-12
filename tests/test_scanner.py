@@ -59,6 +59,9 @@ class T(unittest.TestCase):
         self.assertGreater(res.loc["S2", "score"], res.loc["S3", "score"])  # S3 fails fundamentals
         self.assertTrue(res["score"].is_monotonic_decreasing)
         msg = scanner.build_message(res.reset_index(), "2026-11-12", [])
+        import re
+        self.assertNotIn("<", re.sub(r"</?(b|pre)>", "", msg))   # Telegram HTML: no stray '<'
+        self.assertNotRegex(re.sub(r"&(amp|lt|gt);", "", msg), r"&")
         self.assertIn("Hot sectors: IT", msg)
         self.assertIn("Nifty 50</b> (6)", msg)
         self.assertIn("Others</b> (1)", msg)
