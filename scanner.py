@@ -29,7 +29,8 @@ RSI_MIN = float(os.getenv("RSI_MIN", 50))
 MACD_LOOKBACK = int(os.getenv("MACD_LOOKBACK", 5))      # bullish cross within N bars
 BREAKOUT_LOOKBACK = int(os.getenv("BREAKOUT_LOOKBACK", 10))  # was below EMA within N bars
 SECTOR_MIN = int(os.getenv("SECTOR_MIN", 3))            # >=N bullish stocks => hot sector
-PICK_SCORE = int(os.getenv("PICK_SCORE", 3))
+PICK_SCORE = int(os.getenv("PICK_SCORE", 3))      # shortlist = score >= 3 of 5
+PICK_MAX = int(os.getenv("PICK_MAX", 25))
 MAX_DE = float(os.getenv("MAX_DE", 100))                # yfinance debtToEquity is in % (100 = 1.0x)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -273,24 +274,12 @@ def notify_photos(pngs: list[bytes], caption: str) -> bool:
 
 
 def copy_lists(res: pd.DataFrame) -> list[str]:
-    """Tap-to-copy TradingView symbol lists (picks first, then everything)."""
-    tv = lambda d: ",".join("NSE:" + re.sub(r"[&-]", "_", s) for s in d["symbol"])
-    picks = res[res["score"] >= PICK_SCORE]
-    blocks = []
-    for title, d in ((f"Picks (score {PICK_SCORE}+ of 5)", picks), ("All near EMA", res)):
-        if len(d) and not (title == "All near EMA" and len(d) == len(picks)):
-            blocks.append((f"{title} · {len(d)} stocks", tv(d)))
-    msgs = []
-    for title, body in blocks:
-        parts, cur = [], ""
-        for sym in body.split(","):
-            if len(cur) + len(sym) + 1 > 3500:
-                parts.append(cur); cur = ""
-            cur += ("," if cur else "") + sym
-        parts.append(cur)
-        for i, p in enumerate(parts):
-            msgs.append(f"<b>{title}{f' ({i+1}/{len(parts)})' if len(parts) > 1 else ''}</b>\n<code>{p}</code>")
-    return msgs
+    """Tap-to-copy TradingView list of the shortlist only (score >= PICK_SCORE, best PICK_MAX)."""
+    picks = res[res["score"] >= PICK_SCORE].head(PICK_MAX)
+    if picks.empty:
+        return []
+    body = ",".join("NSE:" + re.sub(r"[&-]", "_", s) for s in picks["symbol"])
+    return [f"<b>Shortlist · {len(picks)} stocks</b> (tap to copy → TradingView ▸ Add symbol)\n<code>{body}</code>"]
 
 
 def nifty_vs_ema():
