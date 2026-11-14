@@ -1,0 +1,28 @@
+name: backtest
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  bt:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11", cache: pip }
+      - run: pip install -r requirements.txt
+      - id: bt
+        run: python backtest.py
+        continue-on-error: true
+      - name: Publish report to a temporary branch
+        if: always()
+        run: |
+          [ -f report.md ] || echo "backtest failed" > report.md
+          git config user.name "bt-bot"; git config user.email "bot@users.noreply.github.com"
+          git switch --orphan bt-results
+          git rm -rf . >/dev/null 2>&1 || true
+          cp /dev/null .gitkeep; git add .gitkeep
+          git show ${{ github.sha }}:.gitignore >/dev/null 2>&1 || true
+          mv report.md /tmp/report.md 2>/dev/null || true
+          cp /tmp/report.md report.md; git add report.md
+          git commit -m "backtest report" && git push -f origin bt-results

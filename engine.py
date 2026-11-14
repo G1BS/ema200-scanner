@@ -1,0 +1,80 @@
+"""Vectorised early-stage 200-EMA engine, shared by the live scanner and the backtest.
+
+Stages
+  COIL    : tight base just under/at the 200 EMA, accumulation, 21 EMA turning up  -> alert BEFORE the break
+  TRIGGER : price reclaimed the 200 EMA 0-3 bars ago on volume, RSI rising, not extended -> the first days of the move
+"""
+import numpy as np
+import pandas as pd
+
+P = dict(
+    trig_age=3, trig_ext=0.05, trig_vol=1.5, trig_rsi=(50, 70), min_below=0.35, slope_min=-0.04, trig_clv=0.5,
+    coil_lo=-0.05, coil_hi=0.01, coil_below=0.5, coil_sq=0.30, coil_ud=1.1, coil_rsi=(45, 65),
+)
+
+
+def rsi_series(c: pd.Series, n: int = 14) -> pd.Series:
+    d = c.diff()
+    up = d.clip(lower=0).ewm(alpha=1 / n, adjust=False).mean()
+    dn = (-d.clip(upper=0)).ewm(alpha=1 / n, adjust=False).mean()
+    return (100 - 100 / (1 + up / dn)).fillna(50)          # flat (0/0) -> neutral
+
+
+def _age(below: np.ndarray) -> np.ndarray:
+    """Bars since the last 'below' bar. -1 while below now, 0 on the first bar above, 9999 if never below."""
+    i = np.arange(len(below))
+    last = np.maximum.accumulate(np.where(below, i, -1))
+    return np.where(below, -1, np.where(last >= 0, i - last - 1, 9999))
+
+
+def features(d: pd.DataFrame) -> pd.DataFrame:
+    """d: columns Open High Low Close Volume. Returns per-bar features (index = d.index)."""
+    c, h, l, v = d["Close"], d["High"], d["Low"], d["Volume"].fillna(0)
+    e200, e21 = c.ewm(span=200, adjust=False).mean(), c.ewm(span=21, adjust=False).mean()
+    avgv = v.rolling(50).mean().shift(1)
+    volx = (v / avgv).replace([np.inf, -np.inf], np.nan)
+    ma20 = c.rolling(20).mean()
+    bbw = c.rolling(20).std() / ma20 * 4
+    tr = pd.concat([h - l, (h - c.shift()).abs(), (l - c.shift()).abs()], axis=1).max(axis=1)
+    chg = c.diff()
+    upv, dnv = v.where(chg > 0, 0).rolling(20).sum(), v.where(chg < 0, 0).rolling(20).sum()
+    rsi = rsi_series(c)
+    rng = (h - l).replace(0, np.nan)
+    return pd.DataFrame({
+        "close": c, "ema200": e200, "ema21": e21, "dist": c / e200 - 1,
+        "age": _age((c < e200).to_numpy()), "eage": _age((e21 < e200).to_numpy()),
+        "below120": (c < e200).astype(float).rolling(120).mean(),
+        "slope200": e200 / e200.shift(20) - 1,
+        "volx": volx, "vol3": volx.rolling(3, min_periods=1).max(), "vol20": volx.rolling(20, min_periods=1).max(),
+        "rsi": rsi, "rsi5": rsi.shift(5), "clv": ((c - l) / rng).fillna(0.5),
+        "bbw_pct": bbw.rolling(120).rank(pct=True), "ud": upv / dnv.replace(0, np.nan),
+        "atrp": tr.ewm(alpha=1 / 14, adjust=False).mean() / c,
+        "low10": l.rolling(10).min(), "high10": h.rolling(10).max(), "e21up": e21 > e21.shift(3),
+    }, index=d.index)
+
+
+def trigger(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
+    p = {**P, **(p or {})}
+    return ((f["age"] >= 0) & (f["age"] <= p["trig_age"]) & (f["dist"] <= p["trig_ext"]) & (f["below120"] >= p["min_below"])
+            & (f["vol3"] >= p["trig_vol"]) & f["rsi"].between(*p["trig_rsi"]) & (f["rsi"] > f["rsi5"])
+            & (f["close"] > f["ema21"]) & (f["slope200"] >= p["slope_min"]) & (f["clv"] >= p["trig_clv"]))
+
+
+def coil(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
+    p = {**P, **(p or {})}
+    return (f["dist"].between(p["coil_lo"], p["coil_hi"]) & (f["below120"] >= p["coil_below"]) & (f["bbw_pct"] <= p["coil_sq"])
+            & (f["close"] > f["ema21"]) & f["e21up"] & (f["ud"] >= p["coil_ud"]) & f["rsi"].between(*p["coil_rsi"])
+            & (f["slope200"] >= p["slope_min"]))
+
+
+def old_strict(f: pd.DataFrame) -> pd.Series:
+    """The previous production rule (price cross <=20d, 21/200 cross <=10d, 2x volume, RSI 60-75, <=10% extended)."""
+    return ((f["age"] >= 0) & (f["age"] <= 20) & (f["eage"] >= 0) & (f["eage"] <= 10) & (f["vol20"] >= 2)
+            & f["rsi"].between(60, 75) & (f["dist"] <= 0.10))
+
+
+def rs_panel(closes: pd.DataFrame):
+    """closes: dates x symbols. Returns (rs 1-99, rs change over 20 bars) cross-sectional percentile ranks."""
+    raw = sum(w * (closes / closes.shift(n) - 1) for n, w in ((63, .4), (126, .2), (189, .2), (252, .2)))
+    rs = raw.rank(axis=1, pct=True) * 98 + 1
+    return rs, rs - rs.shift(20)
