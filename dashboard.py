@@ -9,7 +9,7 @@ W, DPI = 6.0, 180
 BG, CARD, TXT, MUTED, DIM = "#0f1419", "#19212b", "#e8eef4", "#8794a3", "#2c3743"
 UP, DOWN, WARN, BLUE, PURPLE = "#2ecc71", "#ef5350", "#f5b041", "#4aa3ff", "#b07cff"
 PILLS = [("C", "breakout", BLUE, "price crossed 200"), ("E", "ema_cross", PURPLE, "21 EMA crossed 200"),
-         ("V", "vol_ok", UP, "volume 2x+"), ("R", "rsi_strong", WARN, "RSI 60+")]
+         ("V", "vol_ok", UP, "volume 2x+"), ("R", "rsi_strong", WARN, "RSI 60-75")]
 CARD_W, GAP, MARGIN = 2.8, 0.1, 0.15
 
 
@@ -31,7 +31,7 @@ def _pulse(ax, stats, asof, y):
     tiles = [("BREADTH", "n/a" if b is None else f"{b*100:.0f}%", "stocks above EMA", bc),
              ("NIFTY 50", "n/a" if nf is None else f"{nf*100:+.1f}%", "vs 200 EMA", nc),
              ("SCANNED", f"{stats.get('cand', 0)}", "near / just crossed", TXT),
-             ("PASSING", f"{stats.get('setups', 0)}", f"{stats.get('three', 0)} more with 3 of 4", BLUE)]
+             ("PASSING", f"{stats.get('setups', 0)}", f"{stats.get('early', 0)} early (listed below)", BLUE)]
     tw = (W - 0.3 - 3 * GAP) / 4
     ty = y + 0.65
     for i, (lab, big, sub, col) in enumerate(tiles):
@@ -51,7 +51,8 @@ def _card(ax, x, y, name, total, g, series, rowh, head):
         cy = y + head + i * rowh + rowh / 2
         ax.add_patch(Circle((x + 0.22, cy), 0.135, fc=rs_color(r.rs), ec="none"))
         ax.text(x + 0.22, cy, f"{r.rs:.0f}", size=6.3, weight="bold", color=BG, ha="center", va="center")
-        ax.text(x + 0.42, cy, r.symbol[:9], size=7.6, weight="bold", color=TXT, va="center")
+        ax.text(x + 0.42, cy - 0.04, r.symbol[:9], size=7.6, weight="bold", color=TXT, va="center")
+        ax.text(x + 0.42, cy + 0.12, f"21/200 cross {r.e_days}d ago" if r.e_days > 0 else "21/200 cross today", size=4.6, color=MUTED, va="center")
         c, e = series[r.symbol]
         lo, hi = min(c.min(), e.min()), max(c.max(), e.max())
         f = lambda v: cy + 0.15 - (v - lo) / (hi - lo + 1e-9) * 0.30
@@ -89,7 +90,7 @@ def render_all(show, series, stats, asof, order):
     if not rows:
         _box(ax, MARGIN, y, W - 2 * MARGIN, 0.95)
         ax.text(W / 2, y + 0.34, "No stock passes all 4 criteria today", size=10, weight="bold", color=TXT, ha="center", va="center")
-        ax.text(W / 2, y + 0.65, "See the Watch list message below for near misses", size=6.8, color=MUTED, ha="center", va="center")
+        ax.text(W / 2, y + 0.65, "Early setups, if any, are in the message below", size=6.8, color=MUTED, ha="center", va="center")
     for r in rows:
         for col, (name, g) in enumerate(r):
             _card(ax, MARGIN + col * (CARD_W + GAP), y, name, len(g), g, series, rowh, head)

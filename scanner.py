@@ -27,15 +27,17 @@ SEGMENTS = [  # priority order: first match wins
 OTHER = "Others"
 RSI_MIN = float(os.getenv("RSI_MIN", 50))
 MACD_LOOKBACK = int(os.getenv("MACD_LOOKBACK", 5))      # bullish cross within N bars
-CROSS_LOOKBACK = int(os.getenv("CROSS_LOOKBACK", 25))    # price / 21-EMA crossed above 200 EMA within N bars
-RSI_STRONG = float(os.getenv("RSI_STRONG", 60))         # momentum threshold
+PRICE_X_BARS = int(os.getenv("PRICE_X_BARS", 20))        # price crossed above 200 EMA within N bars (also volume window)
+EMA_X_BARS = int(os.getenv("EMA_X_BARS", 10))           # 21 EMA crossed above 200 EMA within N bars
+EARLY_GAP = float(os.getenv("EARLY_GAP", 0.03))         # early tier: 21 EMA within 3% below the 200 EMA, rising
+RSI_STRONG = float(os.getenv("RSI_STRONG", 60))         # momentum floor ...
+RSI_MAX = float(os.getenv("RSI_MAX", 75))               # ... and ceiling (above = overheated / chasing)
 VOL_MULT = float(os.getenv("VOL_MULT", 2.0))            # peak volume in window vs prior 50-bar average
-MAX_EXT = float(os.getenv("MAX_EXT", 0.20))             # ignore setups already >20% above the 200 EMA
+MAX_EXT = float(os.getenv("MAX_EXT", 0.10))             # ignore setups already >10% above the 200 EMA
 SECTOR_MIN = int(os.getenv("SECTOR_MIN", 3))            # >=N bullish stocks => hot sector
 PICK_SCORE = int(os.getenv("PICK_SCORE", 4))      # strict shortlist: all 4 criteria (cross, 21>200 cross, volume, RSI) ...
 PICK_RS = int(os.getenv("PICK_RS", 0))            # optional strength-rating floor (0 = off)
 PICK_MAX = int(os.getenv("PICK_MAX", 10))         # ... best 10 only
-WIDE_SCORE = 3                                    # fallback tier when nothing passes the strict filter
 STATE = Path(os.getenv("STATE_DIR", "state")) / "shortlist.json"   # restored/saved by Actions cache, never committed
 MAX_DE = float(os.getenv("MAX_DE", 100))                # yfinance debtToEquity is in % (100 = 1.0x)
 
@@ -166,20 +168,27 @@ def evaluate(data: dict[str, pd.DataFrame], seg: dict[str, str] | None = None) -
         STATS["above"] += int(last > ema)
         STATS["raw"][sym] = sum(w * (last / float(close.iloc[-1 - p]) - 1) for p, w in RS_WEIGHTS)
         e21 = close.ewm(span=21, adjust=False).mean()
-        lb = CROSS_LOOKBACK + 1
-        price_x = bool(last > ema and (close < ema_s).tail(lb).iloc[:-1].any())          # C: price crossed above 200 EMA
-        ema_x = bool(e21.iloc[-1] > ema and (e21 < ema_s).tail(lb).iloc[:-1].any())      # E: 21 EMA crossed above 200 EMA
+        below_p, below_e = (close < ema_s).to_numpy(), (e21 < ema_s).to_numpy()
+        age = lambda m: int(len(m) - 1 - m.nonzero()[0][-1]) if m.any() else 9999     # bars since last below the 200 EMA
+        p_age, e_age = age(below_p), age(below_e)
+        price_x = bool(last > ema and p_age <= PRICE_X_BARS)                          # C: price crossed above 200 EMA
+        ema_x = bool(e21.iloc[-1] > ema and e_age <= EMA_X_BARS)                      # E: 21 EMA crossed above 200 EMA
+        gap = float(e21.iloc[-1] / ema - 1)
+        e_early = bool(price_x and -EARLY_GAP <= gap < 0 and e21.iloc[-1] > e21.iloc[-4])   # 21 EMA about to cross
         near = abs(dist) <= BAND
         if not (near or (0 < dist <= MAX_EXT and (price_x or ema_x))):
             continue
         v = d["Volume"].fillna(0)
-        base = float(v.iloc[-(CROSS_LOOKBACK + 50):-CROSS_LOOKBACK].mean())
-        vol_x = float(v.tail(CROSS_LOOKBACK).max()) / base if base > 0 else 0.0           # V: volume surge
+        base = float(v.iloc[-(PRICE_X_BARS + 50):-PRICE_X_BARS].mean())
+        vol_x = float(v.tail(PRICE_X_BARS).max()) / base if base > 0 else 0.0         # V: volume surge
         r = rsi(close)
+        r_ok = bool(RSI_STRONG <= r <= RSI_MAX)                                       # R: strong but not overheated
         rows.append({"symbol": sym, "segment": seg.get(sym, OTHER),
                      "rsi": round(r, 1), "macd_bull": macd_bull(close),
                      "breakout": price_x, "ema_cross": ema_x, "vol_x": round(vol_x, 1),
-                     "vol_ok": vol_x >= VOL_MULT, "rsi_strong": bool(r >= RSI_STRONG),
+                     "vol_ok": vol_x >= VOL_MULT, "rsi_strong": r_ok,
+                     "early": e_early and vol_x >= VOL_MULT and r_ok,
+                     "e_days": e_age if e_age < 9999 else -1,
                      "close": round(last, 2), "ema200": round(ema, 2),
                      "pct_from_ema": round(dist * 100, 2), "date": d.index[-1].date()})
     df = pd.DataFrame(rows)
@@ -225,7 +234,7 @@ def enrich(res: pd.DataFrame) -> pd.DataFrame:
 
 
 def tags(r) -> str:
-    return ("C" if r.breakout else "-") + ("E" if r.ema_cross else "-") + ("V" if r.vol_ok else "-") + ("R" if r.rsi_strong else "-")
+    return ("C" if r.breakout else "-") + ("E" if r.ema_cross else "-") + ("V" if r.vol_ok else "-") + ("R" if r.rsi_strong else "-") + ("*" if r.early else "")
 
 
 def build_message(res: pd.DataFrame, asof, failed: list[str]) -> str:
@@ -242,7 +251,7 @@ def build_message(res: pd.DataFrame, asof, failed: list[str]) -> str:
         hot = res[res["sector_hot"]]["sector"].value_counts()
         if len(hot):
             out.append("\n🔥 Hot sectors: " + ", ".join(f"{escape(k)} ({v})" for k, v in hot.items()))
-    out.append("\nCols: close · %vs EMA · RSI · tags\nC=price crossed 200 EMA  E=21 EMA crossed 200\nV=volume surge 2x+  R=RSI 60+")
+    out.append("\nCols: close · %vs EMA · RSI · tags\nC=price crossed 200 EMA  E=21 EMA crossed 200\nV=volume surge 2x+  R=RSI 60-75  *=early")
     if failed:
         out.append("\n⚠️ segment list unavailable: " + ", ".join(failed) + " (stocks shown under Others)")
     return "\n".join(out)
@@ -290,15 +299,19 @@ def notify_photos(pngs: list[bytes], caption: str) -> bool:
     return False
 
 
-def shortlist(res: pd.DataFrame) -> tuple[list[str], bool]:
-    """Strict: all 4 criteria. If none, fallback: price crossed + 3 of 4. Returns (symbols, is_wide)."""
+def shortlist(res: pd.DataFrame) -> list[str]:
+    """Stocks passing all 4 criteria (C, E, V, R), best strength first, capped."""
     if res.empty:
-        return [], False
-    strict = res[(res["score"] >= PICK_SCORE) & (res["rs"] >= PICK_RS)].sort_values(["score", "rs"], ascending=False)
-    if len(strict):
-        return strict.head(PICK_MAX)["symbol"].tolist(), False
-    wide = res[(res["score"] >= WIDE_SCORE) & res["breakout"]].sort_values(["score", "rs"], ascending=False)
-    return wide.head(PICK_MAX)["symbol"].tolist(), True
+        return []
+    ok = res[(res["score"] >= PICK_SCORE) & (res["rs"] >= PICK_RS)].sort_values(["score", "rs"], ascending=False)
+    return ok.head(PICK_MAX)["symbol"].tolist()
+
+
+def early_list(res: pd.DataFrame) -> list[str]:
+    """Price crossed + volume + RSI ok, 21 EMA still just below the 200 EMA and rising: the earliest entries."""
+    if res.empty:
+        return []
+    return res[res["early"]].sort_values("rs", ascending=False).head(PICK_MAX)["symbol"].tolist()
 
 
 def load_baseline(asof, picks: list[str]):
@@ -323,20 +336,22 @@ def _tv(sym: str) -> str:
     return re.sub(r"[&-]", "_", sym)   # TradingView writes M&M as M_M, BAJAJ-AUTO as BAJAJ_AUTO
 
 
-def shortlist_message(picks: list[str], base, wide: bool) -> str:
+def shortlist_message(picks: list[str], base, early: list[str] | None = None) -> str:
     from html import escape
     link = lambda s: f'<a href="https://www.tradingview.com/chart/?symbol=NSE%3A{_tv(s)}">{escape(s)}</a>'
     new = [s for s in picks if base is None or s not in base]
     keep = [s for s in picks if base is not None and s in base]
     gone = [s for s in (base or []) if s not in picks]
-    title = "Watch list (3 of 4 criteria)" if wide else "Setups (all 4 criteria)"
-    out = [f"<b>{title} · {len(picks)}</b>", f"🆕 New ({len(new)}): " + (" · ".join(map(link, new)) or "none")]
+    out = [f"<b>Setups (all 4 criteria) · {len(picks)}</b>", f"🆕 New ({len(new)}): " + (" · ".join(map(link, new)) or "none")]
     if keep:
         out.append(f"✅ Still on ({len(keep)}): " + " · ".join(map(link, keep)))
     if gone:
         out.append(f"➖ Dropped ({len(gone)}): " + ", ".join(escape(s) for s in gone))
-    if new:
-        out.append("\nAdd to TradingView (tap to copy):\n<code>" + ",".join("NSE:" + _tv(s) for s in new) + "</code>")
+    if early:
+        out.append(f"\n<b>🔭 Early · {len(early)}</b> (21 EMA about to cross, enter before the run)\n" + " · ".join(map(link, early)))
+    add = new + [s for s in (early or []) if s not in new]
+    if add:
+        out.append("\nAdd to TradingView (tap to copy):\n<code>" + ",".join("NSE:" + _tv(s) for s in add) + "</code>")
     if base is None:
         out.append("\n(first run – everything counts as new)")
     return "\n".join(out)
@@ -381,28 +396,28 @@ def main() -> int:
         with open(summary, "a") as f:
             f.write(f"### {len(names)} NSE stocks within ±{BAND*100:.0f}% of 200 EMA ({asof})\n\n")
             if len(res):
-                f.write("| Symbol | Segment | Sector | Close | %EMA | RS | RSI | VolX | Tags |\n|---|---|---|---|---|---|---|---|---|\n")
+                f.write("| Symbol | Segment | Sector | Close | %EMA | RS | RSI | VolX | 21x200 days | Tags |\n|---|---|---|---|---|---|---|---|---|---|\n")
                 for r in res.itertuples():
-                    f.write(f"| {r.symbol} | {r.segment} | {r.sector} | {r.close} | {r.pct_from_ema} | {r.rs} | {r.rsi} | {r.vol_x} | {tags(r)} |\n")
+                    f.write(f"| {r.symbol} | {r.segment} | {r.sector} | {r.close} | {r.pct_from_ema} | {r.rs} | {r.rsi} | {r.vol_x} | {r.e_days} | {tags(r)} |\n")
             if failed:
                 f.write("Segment lists failed: " + ", ".join(failed))
     log.info("%d stocks near 200 EMA as of %s; segments failed: %s", len(names), asof, failed)
     order = [n for n, _ in SEGMENTS] + [OTHER]
-    picks, wide = shortlist(res)
-    show = res[res["symbol"].isin(picks)].set_index("symbol").loc[picks].reset_index() if picks and not wide else res.head(0)
+    picks, early = shortlist(res), early_list(res)
+    show = res[res["symbol"].isin(picks)].set_index("symbol").loc[picks].reset_index() if picks else res.head(0)
     pngs = None
     if len(res):
         STAGE[0] = "render"
         try:
             import dashboard
             stats = {"breadth": STATS["above"] / STATS["n"] if STATS["n"] else None, "nifty": nifty_vs_ema(),
-                     "cand": len(res), "setups": int((res["score"] >= PICK_SCORE).sum()), "three": int((res["score"] == WIDE_SCORE).sum())}
+                     "cand": len(res), "setups": int((res["score"] >= PICK_SCORE).sum()), "early": len(early)}
             pngs = dashboard.render_all(show, spark(data, show["symbol"]), stats, asof, order)
         except Exception as e:
             NOTE[0] = f"render {type(e).__name__}: {str(e)[:80]}"
             log.exception("render failed")
     STAGE[0] = "notify"
-    sl_msg = shortlist_message(picks, load_baseline(asof, picks), wide)
+    sl_msg = shortlist_message(picks, load_baseline(asof, picks), early)
     cap = f"200 EMA Radar · {asof} · {len(res)} candidates · {int((res['score'] >= 4).sum()) if len(res) else 0} full setups"
     if pngs and notify_photos(pngs, cap):
         return 7 if not notify(sl_msg) else 4 if failed else 0
