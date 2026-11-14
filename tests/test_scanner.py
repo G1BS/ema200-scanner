@@ -73,8 +73,10 @@ class T(unittest.TestCase):
         scanner.fetch_info = lambda s: {"sector": "IT", "eg": .1, "de": 10}
         res = scanner.enrich(res)
         order = [n for n, _ in scanner.SEGMENTS] + [scanner.OTHER]
-        pngs = dashboard.render_all(res, scanner.spark(data, res, order), {"breadth": .5, "nifty": None}, "2026-11-12", 5, order)
+        show = res.head(6)
+        pngs = dashboard.render_all(show, scanner.spark(data, show["symbol"]), {"breadth": .5, "nifty": None, "cand": len(res), "setups": 6, "three": 2}, "2026-11-12", order)
         self.assertEqual(len(pngs), 1)
+        self.assertTrue(dashboard.render_all(res.head(0), {}, {}, "2026-11-12", order)[0][:4] == b"\x89PNG")   # empty state
         picks, _ = scanner.shortlist(res)
         self.assertLessEqual(len(picks), scanner.PICK_MAX)
         self.assertTrue(all(p[:4] == b"\x89PNG" for p in pngs))

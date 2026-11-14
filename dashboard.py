@@ -21,17 +21,17 @@ def _box(ax, x, y, w, h, fc=CARD, r=0.07):
     ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle=f"round,pad=0,rounding_size={r}", fc=fc, ec="none"))
 
 
-def _pulse(ax, res, stats, asof, y):
+def _pulse(ax, stats, asof, y):
     ax.text(0.2, y + 0.28, "200 EMA Radar", size=15, weight="bold", color=TXT, va="center")
     ax.text(W - 0.2, y + 0.22, f"NSE · {asof}", size=7.5, color=MUTED, va="center", ha="right")
-    ax.text(W - 0.2, y + 0.42, "near or just above the 200 EMA", size=6, color=MUTED, va="center", ha="right")
+    ax.text(W - 0.2, y + 0.42, "only stocks passing all 4 criteria", size=6, color=MUTED, va="center", ha="right")
     b, nf = stats.get("breadth"), stats.get("nifty")
     bc = MUTED if b is None else UP if b >= 0.5 else WARN if b >= 0.35 else DOWN
     nc = MUTED if nf is None else UP if nf >= 0 else DOWN
     tiles = [("BREADTH", "n/a" if b is None else f"{b*100:.0f}%", "stocks above EMA", bc),
              ("NIFTY 50", "n/a" if nf is None else f"{nf*100:+.1f}%", "vs 200 EMA", nc),
-             ("CANDIDATES", f"{len(res)}", "near / just crossed", TXT),
-             ("SETUPS", f"{int((res['score'] >= 4).sum())}", f"{int((res['score'] == 3).sum())} with 3 of 4", BLUE)]
+             ("SCANNED", f"{stats.get('cand', 0)}", "near / just crossed", TXT),
+             ("PASSING", f"{stats.get('setups', 0)}", f"{stats.get('three', 0)} more with 3 of 4", BLUE)]
     tw = (W - 0.3 - 3 * GAP) / 4
     ty = y + 0.65
     for i, (lab, big, sub, col) in enumerate(tiles):
@@ -40,29 +40,13 @@ def _pulse(ax, res, stats, asof, y):
         ax.text(x + 0.1, ty + 0.17, lab, size=5.3, color=MUTED, va="center")
         ax.text(x + 0.1, ty + 0.46, big, size=15, weight="bold", color=col, va="center")
         ax.text(x + 0.1, ty + 0.75, sub, size=5.3, color=MUTED, va="center")
-
-    r2 = res[res["sector"] != "n/a"].assign(above=lambda d: d["close"] > d["ema200"])
-    sec = r2.groupby("sector").agg(n=("symbol", "size"), up=("above", "mean")).sort_values("n", ascending=False).head(5)
-    sy = ty + 1.05
-    ax.text(0.2, sy + 0.1, "Sector heat", size=9, weight="bold", color=TXT, va="center")
-    ax.text(W - 0.2, sy + 0.1, "bar = candidates · colour = share above EMA", size=5.5, color=MUTED, va="center", ha="right")
-    mx = max(sec["n"].max(), 1) if len(sec) else 1
-    for i, (name, r) in enumerate(sec.iterrows()):
-        cy = sy + 0.4 + i * 0.27
-        ax.text(0.2, cy, name[:18], size=7, color=TXT, va="center")
-        ln = 2.5 * r["n"] / mx
-        _box(ax, 1.75, cy - 0.07, ln, 0.14, UP if r["up"] >= 0.6 else WARN if r["up"] >= 0.4 else DOWN, 0.04)
-        ax.text(1.75 + ln + 0.07, cy, f"{int(r['n'])}", size=7, weight="bold", color=TXT, va="center")
-        ax.text(W - 0.2, cy, f"{r['up']*100:.0f}% above", size=6, color=MUTED, va="center", ha="right")
-    if not len(sec):
-        ax.text(0.2, sy + 0.4, "Sector data unavailable", size=7, color=MUTED, va="center")
-    return sy + 0.4 + max(len(sec), 1) * 0.27
+    return ty + 0.9
 
 
 def _card(ax, x, y, name, total, g, series, rowh, head):
     _box(ax, x, y, CARD_W, head + len(g) * rowh)
     ax.text(x + 0.12, y + head / 2, name, size=8.5, weight="bold", color=TXT, va="center")
-    ax.text(x + CARD_W - 0.12, y + head / 2, f"{total} candidates", size=6, color=MUTED, va="center", ha="right")
+    ax.text(x + CARD_W - 0.12, y + head / 2, f"{total} passing", size=6, color=MUTED, va="center", ha="right")
     for i, r in enumerate(g.itertuples()):
         cy = y + head + i * rowh + rowh / 2
         ax.add_patch(Circle((x + 0.22, cy), 0.135, fc=rs_color(r.rs), ec="none"))
@@ -91,20 +75,25 @@ def _legend(ax, y):
             size=5.5, color=MUTED, va="center")
 
 
-def render_all(res, series, stats, asof, top_n, order):
+def render_all(show, series, stats, asof, order):
+    """show: DataFrame of the stocks that pass (already capped). Returns [png]."""
     rowh, head, gap = 0.4, 0.34, 0.1
-    groups = [(n, len(res[res["segment"] == n]), res[res["segment"] == n].head(top_n)) for n in order if (res["segment"] == n).any()]
+    groups = [(n, show[show["segment"] == n]) for n in order if len(show) and (show["segment"] == n).any()]
     rows = [groups[i:i + 2] for i in range(0, len(groups), 2)]
-    pulse_h = 0.65 + 0.9 + 1.05 + 0.4 + 5 * 0.27
-    h = 0.15 + pulse_h + 0.1 + sum(head + max(len(g) for _, _, g in r) * rowh + gap for r in rows) + 0.4
+    body = sum(head + max(len(g) for _, g in r) * rowh + gap for r in rows) if rows else 1.1
+    h = 0.15 + 0.65 + 0.9 + 0.2 + body + 0.5
     fig = plt.figure(figsize=(W, h), dpi=DPI, facecolor=BG)
     ax = fig.add_axes([0, 0, 1, 1])
     ax.set_xlim(0, W); ax.set_ylim(h, 0); ax.axis("off")
-    y = 0.15 + _pulse(ax, res, stats, asof, 0.15) - 0.15 + 0.1
+    y = _pulse(ax, stats, asof, 0.15) + 0.2
+    if not rows:
+        _box(ax, MARGIN, y, W - 2 * MARGIN, 0.95)
+        ax.text(W / 2, y + 0.34, "No stock passes all 4 criteria today", size=10, weight="bold", color=TXT, ha="center", va="center")
+        ax.text(W / 2, y + 0.65, "See the Watch list message below for near misses", size=6.8, color=MUTED, ha="center", va="center")
     for r in rows:
-        for col, (name, total, g) in enumerate(r):
-            _card(ax, MARGIN + col * (CARD_W + GAP), y, name, total, g, series, rowh, head)
-        y += head + max(len(g) for _, _, g in r) * rowh + gap
+        for col, (name, g) in enumerate(r):
+            _card(ax, MARGIN + col * (CARD_W + GAP), y, name, len(g), g, series, rowh, head)
+        y += head + max(len(g) for _, g in r) * rowh + gap
     _legend(ax, h - 0.35)
     buf = io.BytesIO()
     fig.savefig(buf, format="png", facecolor=BG)

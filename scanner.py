@@ -351,12 +351,11 @@ def nifty_vs_ema():
         return None
 
 
-def spark(data, res, order) -> dict:
+def spark(data, symbols) -> dict:
     out = {}
-    for name in order:
-        for sym in res[res["segment"] == name].head(TOP_N)["symbol"]:
-            c = data[sym]["Close"]
-            out[sym] = (c.tail(90).to_numpy(), c.ewm(span=EMA_SPAN, adjust=False).mean().tail(90).to_numpy())
+    for sym in symbols:
+        c = data[sym]["Close"]
+        out[sym] = (c.tail(90).to_numpy(), c.ewm(span=EMA_SPAN, adjust=False).mean().tail(90).to_numpy())
     return out
 
 
@@ -389,18 +388,20 @@ def main() -> int:
                 f.write("Segment lists failed: " + ", ".join(failed))
     log.info("%d stocks near 200 EMA as of %s; segments failed: %s", len(names), asof, failed)
     order = [n for n, _ in SEGMENTS] + [OTHER]
+    picks, wide = shortlist(res)
+    show = res[res["symbol"].isin(picks)].set_index("symbol").loc[picks].reset_index() if picks and not wide else res.head(0)
     pngs = None
     if len(res):
         STAGE[0] = "render"
         try:
             import dashboard
-            stats = {"breadth": STATS["above"] / STATS["n"] if STATS["n"] else None, "nifty": nifty_vs_ema()}
-            pngs = dashboard.render_all(res, spark(data, res, order), stats, asof, TOP_N, order)
+            stats = {"breadth": STATS["above"] / STATS["n"] if STATS["n"] else None, "nifty": nifty_vs_ema(),
+                     "cand": len(res), "setups": int((res["score"] >= PICK_SCORE).sum()), "three": int((res["score"] == WIDE_SCORE).sum())}
+            pngs = dashboard.render_all(show, spark(data, show["symbol"]), stats, asof, order)
         except Exception as e:
             NOTE[0] = f"render {type(e).__name__}: {str(e)[:80]}"
             log.exception("render failed")
     STAGE[0] = "notify"
-    picks, wide = shortlist(res)
     sl_msg = shortlist_message(picks, load_baseline(asof, picks), wide)
     cap = f"200 EMA Radar · {asof} · {len(res)} candidates · {int((res['score'] >= 4).sum()) if len(res) else 0} full setups"
     if pngs and notify_photos(pngs, cap):
