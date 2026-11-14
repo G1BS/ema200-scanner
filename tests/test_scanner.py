@@ -55,9 +55,8 @@ class T(unittest.TestCase):
         self.assertIsNone(res.loc["S5", "fund_ok"])      # unknown
         self.assertTrue(res.loc["S1", "sector_hot"])     # 3 bullish IT stocks
         self.assertFalse(res.loc["S4", "sector_hot"])
-        self.assertEqual(res["score"].iloc[0], res["score"].max())   # ranked by score
-        self.assertGreater(res.loc["S2", "score"], res.loc["S3", "score"])  # S3 fails fundamentals
-        self.assertTrue(res["score"].is_monotonic_decreasing)
+        self.assertTrue(res["score"].is_monotonic_decreasing)          # ranked by score
+        self.assertTrue(res.loc["S1", "breakout"] and not res.loc["S2", "breakout"])
         msg = scanner.build_message(res.reset_index(), "2026-11-12", [])
         import re
         self.assertNotIn("<", re.sub(r"</?(b|pre)>", "", msg))   # Telegram HTML: no stray '<'
@@ -83,11 +82,13 @@ class T(unittest.TestCase):
 
     def test_shortlist_diff_and_state(self):
         import tempfile, pathlib, json
-        res = pd.DataFrame({"symbol": ["A", "B", "M&M", "C"], "score": [5, 4, 4, 3], "rs": [90, 80, 75, 99]})
+        res = pd.DataFrame({"symbol": ["A", "B", "M&M", "C"], "score": [4, 4, 4, 3], "rs": [90, 80, 75, 99],
+                            "breakout": [True, True, True, True]})
         picks, wide = scanner.shortlist(res)
-        self.assertEqual(picks, ["A", "B", "M&M"]); self.assertFalse(wide)       # C: score too low
-        p2, w2 = scanner.shortlist(res.assign(rs=10))
-        self.assertTrue(w2 and p2 == ["A", "B", "M&M", "C"])                      # wide fallback
+        self.assertEqual(picks, ["A", "B", "M&M"]); self.assertFalse(wide)       # C has only 3 of 4
+        p2, w2 = scanner.shortlist(res.assign(score=3))
+        self.assertTrue(w2 and p2 == ["C", "A", "B", "M&M"])                      # wide fallback, best RS first
+        self.assertEqual(scanner.shortlist(res.assign(score=3, breakout=False))[0], [])   # price cross is mandatory
         scanner.STATE = pathlib.Path(tempfile.mkdtemp()) / "s" / "shortlist.json"
         self.assertIsNone(scanner.load_baseline("2026-11-12", ["A", "X"]))        # first run
         self.assertEqual(scanner.load_baseline("2026-11-13", picks), ["A", "X"])  # next day: yesterday's list
@@ -98,6 +99,26 @@ class T(unittest.TestCase):
         self.assertNotIn("<", re.sub(r"</?(b|a|code)( [^>]*)?>", "", msg))
         self.assertIn("first run", scanner.shortlist_message(picks, None, False))
         self.assertIn("none", scanner.shortlist_message([], ["A"], False).split("\n")[1])
+
+    def test_setup_criteria(self):
+        rng = np.random.default_rng(3)
+        px = np.concatenate([np.linspace(120, 60, 260) + rng.normal(0, .8, 260), np.linspace(60, 95, 30) + rng.normal(0, .8, 30)])
+        vol = np.full(len(px), 1e6); vol[-22:-15] = 6e6
+        good = mk(px); good["Volume"] = vol
+        no_vol = mk(px)                                   # same chart, flat volume
+        no_cross = mk(np.linspace(120, 60, 290))          # still in downtrend, far below EMA
+        res = scanner.evaluate({"GOOD": good, "NOVOL": no_vol, "DOWN": no_cross}).set_index("symbol")
+        g = res.loc["GOOD"]
+        self.assertTrue(g.breakout and g.ema_cross and g.vol_ok and g.rsi_strong)
+        self.assertFalse(res.loc["NOVOL", "vol_ok"])
+        self.assertNotIn("DOWN", res.index)
+        self.assertLessEqual(g.pct_from_ema, scanner.MAX_EXT * 100)
+        res["fund_ok"] = None; res["sector"] = "IT"; res["sector_hot"] = False
+        scanner.fetch_info = lambda s: {}
+        full = scanner.enrich(scanner.evaluate({"GOOD": good, "NOVOL": no_vol})).set_index("symbol")
+        self.assertEqual(full.loc["GOOD", "score"], 4)
+        self.assertEqual(full.loc["NOVOL", "score"], 3)
+        self.assertEqual(scanner.shortlist(full.reset_index())[0], ["GOOD"])
 
     def test_empty(self):
         self.assertTrue(scanner.evaluate({}).empty)

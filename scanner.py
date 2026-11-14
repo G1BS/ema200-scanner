@@ -27,10 +27,13 @@ SEGMENTS = [  # priority order: first match wins
 OTHER = "Others"
 RSI_MIN = float(os.getenv("RSI_MIN", 50))
 MACD_LOOKBACK = int(os.getenv("MACD_LOOKBACK", 5))      # bullish cross within N bars
-BREAKOUT_LOOKBACK = int(os.getenv("BREAKOUT_LOOKBACK", 10))  # was below EMA within N bars
+CROSS_LOOKBACK = int(os.getenv("CROSS_LOOKBACK", 25))    # price / 21-EMA crossed above 200 EMA within N bars
+RSI_STRONG = float(os.getenv("RSI_STRONG", 60))         # momentum threshold
+VOL_MULT = float(os.getenv("VOL_MULT", 2.0))            # peak volume in window vs prior 50-bar average
+MAX_EXT = float(os.getenv("MAX_EXT", 0.20))             # ignore setups already >20% above the 200 EMA
 SECTOR_MIN = int(os.getenv("SECTOR_MIN", 3))            # >=N bullish stocks => hot sector
-PICK_SCORE = int(os.getenv("PICK_SCORE", 4))      # strict shortlist: confirmations >= 4 of 5 ...
-PICK_RS = int(os.getenv("PICK_RS", 70))           # ... and strength rating >= 70 ...
+PICK_SCORE = int(os.getenv("PICK_SCORE", 4))      # strict shortlist: all 4 criteria (cross, 21>200 cross, volume, RSI) ...
+PICK_RS = int(os.getenv("PICK_RS", 0))            # optional strength-rating floor (0 = off)
 PICK_MAX = int(os.getenv("PICK_MAX", 10))         # ... best 10 only
 WIDE_SCORE = 3                                    # fallback tier when nothing passes the strict filter
 STATE = Path(os.getenv("STATE_DIR", "state")) / "shortlist.json"   # restored/saved by Actions cache, never committed
@@ -162,12 +165,23 @@ def evaluate(data: dict[str, pd.DataFrame], seg: dict[str, str] | None = None) -
         STATS["n"] += 1
         STATS["above"] += int(last > ema)
         STATS["raw"][sym] = sum(w * (last / float(close.iloc[-1 - p]) - 1) for p, w in RS_WEIGHTS)
-        if abs(dist) <= BAND:
-            prev = (close < ema_s).tail(BREAKOUT_LOOKBACK + 1).iloc[:-1]
-            rows.append({"symbol": sym, "segment": seg.get(sym, OTHER),
-                         "rsi": round(rsi(close), 1), "macd_bull": macd_bull(close),
-                         "breakout": bool(last > ema and prev.any()), "close": round(last, 2), "ema200": round(ema, 2),
-                         "pct_from_ema": round(dist * 100, 2), "date": d.index[-1].date()})
+        e21 = close.ewm(span=21, adjust=False).mean()
+        lb = CROSS_LOOKBACK + 1
+        price_x = bool(last > ema and (close < ema_s).tail(lb).iloc[:-1].any())          # C: price crossed above 200 EMA
+        ema_x = bool(e21.iloc[-1] > ema and (e21 < ema_s).tail(lb).iloc[:-1].any())      # E: 21 EMA crossed above 200 EMA
+        near = abs(dist) <= BAND
+        if not (near or (0 < dist <= MAX_EXT and (price_x or ema_x))):
+            continue
+        v = d["Volume"].fillna(0)
+        base = float(v.iloc[-(CROSS_LOOKBACK + 50):-CROSS_LOOKBACK].mean())
+        vol_x = float(v.tail(CROSS_LOOKBACK).max()) / base if base > 0 else 0.0           # V: volume surge
+        r = rsi(close)
+        rows.append({"symbol": sym, "segment": seg.get(sym, OTHER),
+                     "rsi": round(r, 1), "macd_bull": macd_bull(close),
+                     "breakout": price_x, "ema_cross": ema_x, "vol_x": round(vol_x, 1),
+                     "vol_ok": vol_x >= VOL_MULT, "rsi_strong": bool(r >= RSI_STRONG),
+                     "close": round(last, 2), "ema200": round(ema, 2),
+                     "pct_from_ema": round(dist * 100, 2), "date": d.index[-1].date()})
     df = pd.DataFrame(rows)
     if len(df):
         rs = (pd.Series(STATS["raw"]).rank(pct=True) * 98 + 1).round()   # 1..99 vs whole scanned universe
@@ -204,14 +218,14 @@ def enrich(res: pd.DataFrame) -> pd.DataFrame:
     bull = res[(res["close"] > res["ema200"]) & (res["rsi"] > RSI_MIN) & (res["sector"] != "n/a")]
     cnt = bull["sector"].value_counts()
     res["sector_hot"] = res["sector"].map(lambda x: bool(cnt.get(x, 0) >= SECTOR_MIN))
-    res["score"] = ((res["rsi"] > RSI_MIN).astype(int) + res["macd_bull"].astype(int) + res["breakout"].astype(int)
-                    + (res["fund_ok"] == True).astype(int) + res["sector_hot"].astype(int))
+    res["score"] = (res["breakout"].astype(int) + res["ema_cross"].astype(int)
+                    + res["vol_ok"].astype(int) + res["rsi_strong"].astype(int))   # 0-4: C, E, V, R
     res["abs_pct"] = res["pct_from_ema"].abs()
     return res.sort_values(["score", "abs_pct"], ascending=[False, True]).drop(columns="abs_pct").reset_index(drop=True)
 
 
 def tags(r) -> str:
-    return ("B" if r.breakout else "-") + ("M" if r.macd_bull else "-") + ("F" if r.fund_ok == True else "-")  # noqa: E712 + ("S" if r.sector_hot else "-")
+    return ("C" if r.breakout else "-") + ("E" if r.ema_cross else "-") + ("V" if r.vol_ok else "-") + ("R" if r.rsi_strong else "-")
 
 
 def build_message(res: pd.DataFrame, asof, failed: list[str]) -> str:
@@ -228,7 +242,7 @@ def build_message(res: pd.DataFrame, asof, failed: list[str]) -> str:
         hot = res[res["sector_hot"]]["sector"].value_counts()
         if len(hot):
             out.append("\n🔥 Hot sectors: " + ", ".join(f"{escape(k)} ({v})" for k, v in hot.items()))
-    out.append("\nCols: close · %vs EMA · RSI · tags\nB=fresh breakout ≤10d  M=MACD bull cross ≤5d\nF=earnings↑ &amp; D/E below 1  S=hot sector (3+ bullish)")
+    out.append("\nCols: close · %vs EMA · RSI · tags\nC=price crossed 200 EMA  E=21 EMA crossed 200\nV=volume surge 2x+  R=RSI 60+")
     if failed:
         out.append("\n⚠️ segment list unavailable: " + ", ".join(failed) + " (stocks shown under Others)")
     return "\n".join(out)
@@ -277,13 +291,13 @@ def notify_photos(pngs: list[bytes], caption: str) -> bool:
 
 
 def shortlist(res: pd.DataFrame) -> tuple[list[str], bool]:
-    """Strict picks (score & strength, best PICK_MAX); if none, best of the wider tier. Returns (symbols, is_wide)."""
+    """Strict: all 4 criteria. If none, fallback: price crossed + 3 of 4. Returns (symbols, is_wide)."""
     if res.empty:
         return [], False
     strict = res[(res["score"] >= PICK_SCORE) & (res["rs"] >= PICK_RS)].sort_values(["score", "rs"], ascending=False)
     if len(strict):
         return strict.head(PICK_MAX)["symbol"].tolist(), False
-    wide = res[res["score"] >= WIDE_SCORE].sort_values(["score", "rs"], ascending=False)
+    wide = res[(res["score"] >= WIDE_SCORE) & res["breakout"]].sort_values(["score", "rs"], ascending=False)
     return wide.head(PICK_MAX)["symbol"].tolist(), True
 
 
@@ -315,7 +329,7 @@ def shortlist_message(picks: list[str], base, wide: bool) -> str:
     new = [s for s in picks if base is None or s not in base]
     keep = [s for s in picks if base is not None and s in base]
     gone = [s for s in (base or []) if s not in picks]
-    title = "Watch list (nothing passes the strict filter)" if wide else "Shortlist"
+    title = "Watch list (3 of 4 criteria)" if wide else "Setups (all 4 criteria)"
     out = [f"<b>{title} · {len(picks)}</b>", f"🆕 New ({len(new)}): " + (" · ".join(map(link, new)) or "none")]
     if keep:
         out.append(f"✅ Still on ({len(keep)}): " + " · ".join(map(link, keep)))
@@ -368,9 +382,9 @@ def main() -> int:
         with open(summary, "a") as f:
             f.write(f"### {len(names)} NSE stocks within ±{BAND*100:.0f}% of 200 EMA ({asof})\n\n")
             if len(res):
-                f.write("| Symbol | Segment | Sector | Close | %EMA | RS | RSI | Tags |\n|---|---|---|---|---|---|---|---|\n")
+                f.write("| Symbol | Segment | Sector | Close | %EMA | RS | RSI | VolX | Tags |\n|---|---|---|---|---|---|---|---|---|\n")
                 for r in res.itertuples():
-                    f.write(f"| {r.symbol} | {r.segment} | {r.sector} | {r.close} | {r.pct_from_ema} | {r.rs} | {r.rsi} | {tags(r)} |\n")
+                    f.write(f"| {r.symbol} | {r.segment} | {r.sector} | {r.close} | {r.pct_from_ema} | {r.rs} | {r.rsi} | {r.vol_x} | {tags(r)} |\n")
             if failed:
                 f.write("Segment lists failed: " + ", ".join(failed))
     log.info("%d stocks near 200 EMA as of %s; segments failed: %s", len(names), asof, failed)
@@ -388,7 +402,7 @@ def main() -> int:
     STAGE[0] = "notify"
     picks, wide = shortlist(res)
     sl_msg = shortlist_message(picks, load_baseline(asof, picks), wide)
-    cap = f"200 EMA Radar · {asof} · {len(res)} stocks within ±{BAND*100:.0f}% of the EMA"
+    cap = f"200 EMA Radar · {asof} · {len(res)} candidates · {int((res['score'] >= 4).sum()) if len(res) else 0} full setups"
     if pngs and notify_photos(pngs, cap):
         return 7 if not notify(sl_msg) else 4 if failed else 0
     ok = [notify(build_message(res, asof, failed)), notify(sl_msg)]   # text fallback keeps the alert flowing

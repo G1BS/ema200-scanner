@@ -8,8 +8,8 @@ from matplotlib.patches import Circle, FancyBboxPatch
 W, DPI = 6.0, 180
 BG, CARD, TXT, MUTED, DIM = "#0f1419", "#19212b", "#e8eef4", "#8794a3", "#2c3743"
 UP, DOWN, WARN, BLUE, PURPLE = "#2ecc71", "#ef5350", "#f5b041", "#4aa3ff", "#b07cff"
-PILLS = [("B", "breakout", BLUE, "breakout"), ("M", "macd_bull", PURPLE, "MACD cross"),
-         ("F", "fund_ok", UP, "fundamentals"), ("S", "sector_hot", WARN, "hot sector")]
+PILLS = [("C", "breakout", BLUE, "price crossed 200"), ("E", "ema_cross", PURPLE, "21 EMA crossed 200"),
+         ("V", "vol_ok", UP, "volume 2x+"), ("R", "rsi_strong", WARN, "RSI 60+")]
 CARD_W, GAP, MARGIN = 2.8, 0.1, 0.15
 
 
@@ -24,14 +24,14 @@ def _box(ax, x, y, w, h, fc=CARD, r=0.07):
 def _pulse(ax, res, stats, asof, y):
     ax.text(0.2, y + 0.28, "200 EMA Radar", size=15, weight="bold", color=TXT, va="center")
     ax.text(W - 0.2, y + 0.22, f"NSE · {asof}", size=7.5, color=MUTED, va="center", ha="right")
-    ax.text(W - 0.2, y + 0.42, "stocks within ±5% of 200 EMA", size=6, color=MUTED, va="center", ha="right")
+    ax.text(W - 0.2, y + 0.42, "near or just above the 200 EMA", size=6, color=MUTED, va="center", ha="right")
     b, nf = stats.get("breadth"), stats.get("nifty")
     bc = MUTED if b is None else UP if b >= 0.5 else WARN if b >= 0.35 else DOWN
     nc = MUTED if nf is None else UP if nf >= 0 else DOWN
     tiles = [("BREADTH", "n/a" if b is None else f"{b*100:.0f}%", "stocks above EMA", bc),
              ("NIFTY 50", "n/a" if nf is None else f"{nf*100:+.1f}%", "vs 200 EMA", nc),
-             ("NEAR EMA", f"{len(res)}", "stocks in band", TXT),
-             ("BREAKOUTS", f"{int(res['breakout'].sum())}", f"{int((res['breakout'] & res['macd_bull']).sum())} with MACD", BLUE)]
+             ("CANDIDATES", f"{len(res)}", "near / just crossed", TXT),
+             ("SETUPS", f"{int((res['score'] >= 4).sum())}", f"{int((res['score'] == 3).sum())} with 3 of 4", BLUE)]
     tw = (W - 0.3 - 3 * GAP) / 4
     ty = y + 0.65
     for i, (lab, big, sub, col) in enumerate(tiles):
@@ -45,7 +45,7 @@ def _pulse(ax, res, stats, asof, y):
     sec = r2.groupby("sector").agg(n=("symbol", "size"), up=("above", "mean")).sort_values("n", ascending=False).head(5)
     sy = ty + 1.05
     ax.text(0.2, sy + 0.1, "Sector heat", size=9, weight="bold", color=TXT, va="center")
-    ax.text(W - 0.2, sy + 0.1, "bar = stocks near EMA · colour = share above EMA", size=5.5, color=MUTED, va="center", ha="right")
+    ax.text(W - 0.2, sy + 0.1, "bar = candidates · colour = share above EMA", size=5.5, color=MUTED, va="center", ha="right")
     mx = max(sec["n"].max(), 1) if len(sec) else 1
     for i, (name, r) in enumerate(sec.iterrows()):
         cy = sy + 0.4 + i * 0.27
@@ -62,7 +62,7 @@ def _pulse(ax, res, stats, asof, y):
 def _card(ax, x, y, name, total, g, series, rowh, head):
     _box(ax, x, y, CARD_W, head + len(g) * rowh)
     ax.text(x + 0.12, y + head / 2, name, size=8.5, weight="bold", color=TXT, va="center")
-    ax.text(x + CARD_W - 0.12, y + head / 2, f"{total} near", size=6, color=MUTED, va="center", ha="right")
+    ax.text(x + CARD_W - 0.12, y + head / 2, f"{total} candidates", size=6, color=MUTED, va="center", ha="right")
     for i, r in enumerate(g.itertuples()):
         cy = y + head + i * rowh + rowh / 2
         ax.add_patch(Circle((x + 0.22, cy), 0.135, fc=rs_color(r.rs), ec="none"))
