@@ -29,8 +29,11 @@ RSI_MIN = float(os.getenv("RSI_MIN", 50))
 MACD_LOOKBACK = int(os.getenv("MACD_LOOKBACK", 5))      # bullish cross within N bars
 BREAKOUT_LOOKBACK = int(os.getenv("BREAKOUT_LOOKBACK", 10))  # was below EMA within N bars
 SECTOR_MIN = int(os.getenv("SECTOR_MIN", 3))            # >=N bullish stocks => hot sector
-PICK_SCORE = int(os.getenv("PICK_SCORE", 3))      # shortlist = score >= 3 of 5
-PICK_MAX = int(os.getenv("PICK_MAX", 25))
+PICK_SCORE = int(os.getenv("PICK_SCORE", 4))      # strict shortlist: confirmations >= 4 of 5 ...
+PICK_RS = int(os.getenv("PICK_RS", 70))           # ... and strength rating >= 70 ...
+PICK_MAX = int(os.getenv("PICK_MAX", 10))         # ... best 10 only
+WIDE_SCORE = 3                                    # fallback tier when nothing passes the strict filter
+STATE = Path(os.getenv("STATE_DIR", "state")) / "shortlist.json"   # restored/saved by Actions cache, never committed
 MAX_DE = float(os.getenv("MAX_DE", 100))                # yfinance debtToEquity is in % (100 = 1.0x)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -238,7 +241,7 @@ def notify(text: str) -> bool:
     for attempt in range(3):
         try:
             r = requests.post(f"https://api.telegram.org/bot{tok}/sendMessage",
-                              json={"chat_id": chat, "text": text[:4000], "parse_mode": "HTML"}, timeout=20)
+                              json={"chat_id": chat, "text": text[:4000], "parse_mode": "HTML", "disable_web_page_preview": True}, timeout=20)
             if r.ok:
                 return True
             NOTE[0] = f"telegram {r.status_code}: {r.text[:120]}"   # API body never contains the token
@@ -273,13 +276,56 @@ def notify_photos(pngs: list[bytes], caption: str) -> bool:
     return False
 
 
-def copy_lists(res: pd.DataFrame) -> list[str]:
-    """Tap-to-copy TradingView list of the shortlist only (score >= PICK_SCORE, best PICK_MAX)."""
-    picks = res[res["score"] >= PICK_SCORE].head(PICK_MAX)
-    if picks.empty:
-        return []
-    body = ",".join("NSE:" + re.sub(r"[&-]", "_", s) for s in picks["symbol"])
-    return [f"<b>Shortlist · {len(picks)} stocks</b> (tap to copy → TradingView ▸ Add symbol)\n<code>{body}</code>"]
+def shortlist(res: pd.DataFrame) -> tuple[list[str], bool]:
+    """Strict picks (score & strength, best PICK_MAX); if none, best of the wider tier. Returns (symbols, is_wide)."""
+    if res.empty:
+        return [], False
+    strict = res[(res["score"] >= PICK_SCORE) & (res["rs"] >= PICK_RS)].sort_values(["score", "rs"], ascending=False)
+    if len(strict):
+        return strict.head(PICK_MAX)["symbol"].tolist(), False
+    wide = res[res["score"] >= WIDE_SCORE].sort_values(["score", "rs"], ascending=False)
+    return wide.head(PICK_MAX)["symbol"].tolist(), True
+
+
+def load_baseline(asof, picks: list[str]):
+    """Return the previous shortlist (None if unknown) and persist today's for tomorrow's diff."""
+    import json
+    st = {}
+    try:
+        st = json.loads(STATE.read_text())
+    except Exception:
+        pass
+    INFO[0] = f"state_date={st.get('date')}"
+    base = st.get("prev") if st.get("date") == str(asof) else st.get("picks")   # same-day rerun keeps yesterday as baseline
+    try:
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        STATE.write_text(json.dumps({"date": str(asof), "prev": base, "picks": picks}))
+    except Exception as e:
+        INFO[0] += f" state_write={type(e).__name__}"
+    return base
+
+
+def _tv(sym: str) -> str:
+    return re.sub(r"[&-]", "_", sym)   # TradingView writes M&M as M_M, BAJAJ-AUTO as BAJAJ_AUTO
+
+
+def shortlist_message(picks: list[str], base, wide: bool) -> str:
+    from html import escape
+    link = lambda s: f'<a href="https://www.tradingview.com/chart/?symbol=NSE%3A{_tv(s)}">{escape(s)}</a>'
+    new = [s for s in picks if base is None or s not in base]
+    keep = [s for s in picks if base is not None and s in base]
+    gone = [s for s in (base or []) if s not in picks]
+    title = "Watch list (nothing passes the strict filter)" if wide else "Shortlist"
+    out = [f"<b>{title} · {len(picks)}</b>", f"🆕 New ({len(new)}): " + (" · ".join(map(link, new)) or "none")]
+    if keep:
+        out.append(f"✅ Still on ({len(keep)}): " + " · ".join(map(link, keep)))
+    if gone:
+        out.append(f"➖ Dropped ({len(gone)}): " + ", ".join(escape(s) for s in gone))
+    if new:
+        out.append("\nAdd to TradingView (tap to copy):\n<code>" + ",".join("NSE:" + _tv(s) for s in new) + "</code>")
+    if base is None:
+        out.append("\n(first run – everything counts as new)")
+    return "\n".join(out)
 
 
 def nifty_vs_ema():
@@ -302,6 +348,7 @@ def spark(data, res, order) -> dict:
 
 STAGE = ["init"]
 NOTE = [""]
+INFO = [""]
 
 
 def main() -> int:
@@ -339,12 +386,13 @@ def main() -> int:
             NOTE[0] = f"render {type(e).__name__}: {str(e)[:80]}"
             log.exception("render failed")
     STAGE[0] = "notify"
+    picks, wide = shortlist(res)
+    sl_msg = shortlist_message(picks, load_baseline(asof, picks), wide)
     cap = f"200 EMA Radar · {asof} · {len(res)} stocks within ±{BAND*100:.0f}% of the EMA"
     if pngs and notify_photos(pngs, cap):
-        copied = all([notify(m) for m in copy_lists(res)])
-        return 7 if not copied else 4 if failed else 0
-    sent = notify(build_message(res, asof, failed))   # text fallback keeps the alert flowing
-    if not sent:
+        return 7 if not notify(sl_msg) else 4 if failed else 0
+    ok = [notify(build_message(res, asof, failed)), notify(sl_msg)]   # text fallback keeps the alert flowing
+    if not all(ok):
         return 3
     if not len(res):
         return 4 if failed else 0
@@ -364,7 +412,7 @@ def run() -> int:
     out = os.getenv("GITHUB_OUTPUT")
     if out:   # surfaced in the workflow step name for quick triage
         with open(out, "a") as f:
-            f.write("diag=" + f"rc={rc} stage={STAGE[0]} {err} {NOTE[0]}".replace("\n", " ")[:200] + "\n")
+            f.write("diag=" + f"rc={rc} stage={STAGE[0]} {err} {NOTE[0]} {INFO[0]}".replace("\n", " ")[:200] + "\n")
     return rc
 
 

@@ -1,4 +1,4 @@
-import sys, unittest
+import re, sys, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np, pandas as pd
@@ -76,11 +76,28 @@ class T(unittest.TestCase):
         order = [n for n, _ in scanner.SEGMENTS] + [scanner.OTHER]
         pngs = dashboard.render_all(res, scanner.spark(data, res, order), {"breadth": .5, "nifty": None}, "2026-11-12", 5, order)
         self.assertEqual(len(pngs), 1)
-        m = scanner.copy_lists(res)
-        self.assertTrue(all(x.count("<code>") == 1 and len(x) < 4000 for x in m))
-        self.assertEqual(scanner.copy_lists(res.assign(symbol="M&M", score=5).head(1))[0].count("NSE:M_M"), 1)
+        picks, _ = scanner.shortlist(res)
+        self.assertLessEqual(len(picks), scanner.PICK_MAX)
         self.assertTrue(all(p[:4] == b"\x89PNG" for p in pngs))
         self.assertTrue(res["rs"].between(1, 99).all())
+
+    def test_shortlist_diff_and_state(self):
+        import tempfile, pathlib, json
+        res = pd.DataFrame({"symbol": ["A", "B", "M&M", "C"], "score": [5, 4, 4, 3], "rs": [90, 80, 75, 99]})
+        picks, wide = scanner.shortlist(res)
+        self.assertEqual(picks, ["A", "B", "M&M"]); self.assertFalse(wide)       # C: score too low
+        p2, w2 = scanner.shortlist(res.assign(rs=10))
+        self.assertTrue(w2 and p2 == ["A", "B", "M&M", "C"])                      # wide fallback
+        scanner.STATE = pathlib.Path(tempfile.mkdtemp()) / "s" / "shortlist.json"
+        self.assertIsNone(scanner.load_baseline("2026-11-12", ["A", "X"]))        # first run
+        self.assertEqual(scanner.load_baseline("2026-11-13", picks), ["A", "X"])  # next day: yesterday's list
+        self.assertEqual(scanner.load_baseline("2026-11-13", picks), ["A", "X"])  # same-day rerun keeps baseline
+        msg = scanner.shortlist_message(picks, ["A", "X"], False)
+        self.assertIn("New (2)", msg); self.assertIn("Still on (1)", msg); self.assertIn("Dropped (1): X", msg)
+        self.assertIn("NSE:B,NSE:M_M", msg); self.assertIn("symbol=NSE%3AM_M", msg)
+        self.assertNotIn("<", re.sub(r"</?(b|a|code)( [^>]*)?>", "", msg))
+        self.assertIn("first run", scanner.shortlist_message(picks, None, False))
+        self.assertIn("none", scanner.shortlist_message([], ["A"], False).split("\n")[1])
 
     def test_empty(self):
         self.assertTrue(scanner.evaluate({}).empty)
