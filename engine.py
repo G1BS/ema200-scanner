@@ -50,6 +50,10 @@ def features(d: pd.DataFrame) -> pd.DataFrame:
         "bbw_pct": bbw.rolling(120).rank(pct=True), "ud": upv / dnv.replace(0, np.nan),
         "atrp": tr.ewm(alpha=1 / 14, adjust=False).mean() / c,
         "low10": l.rolling(10).min(), "high10": h.rolling(10).max(), "e21up": e21 > e21.shift(3),
+        "ema50": c.ewm(span=50, adjust=False).mean(), "hi52": c / c.rolling(252).max(),
+        "brk50": c > c.shift(1).rolling(50).max(), "brk20": c > c.shift(1).rolling(20).max(),
+        "mom20": c / c.shift(20) - 1, "mom60": c / c.shift(60) - 1,
+        "sq10": bbw.rolling(120).rank(pct=True).rolling(10).min(),
     }, index=d.index)
 
 
