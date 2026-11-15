@@ -13,23 +13,22 @@ HOLD = (5, 10, 20)
 
 L0 = lambda f: (f["hi52"] >= .95) & (f["rs"] >= 80) & (f["vol3"] >= 1.5) & f["brk20"]
 DIP = lambda f: (f["rs"] >= 70) & (f["slope200"] > 0) & ((f["close"] / f["ema50"] - 1).abs() <= .03) & f["rsi"].between(40, 55)
+SQ = lambda f: L0(f) & (f["sq10"] <= .3)
+W0 = lambda f: (f["hi52"] >= .92) & (f["rs"] >= 80) & (f["bbw_pct"] <= .3) & f["ext20"].between(-.03, -0.0001) & (f["slope200"] > 0)
 VARIANTS = {
     "REF: TRIGGER (200EMA reclaim)": lambda f: engine.trigger(f),
-    "REF: COIL (under 200EMA)": lambda f: engine.coil(f),
     "REF: OLD strict rule": lambda f: engine.old_strict(f),
-    "L0 leader: >=95% of 52w high, RS>=80, vol>=1.5x, new 20d high": L0,
-    "L1 = L0 + early (<=3% above prior 20d high)": lambda f: L0(f) & (f["ext20"] <= .03),
-    "L2 = L0 + prior squeeze": lambda f: L0(f) & (f["sq10"] <= .3),
-    "L3 = L0 + 200EMA rising": lambda f: L0(f) & (f["slope200"] > 0),
-    "L4 = L0 + RS>=90": lambda f: L0(f) & (f["rs"] >= 90),
-    "L5 = L0 + vol>=2.5x": lambda f: L0(f) & (f["vol3"] >= 2.5),
-    "L6 = L0 + market breadth>=50%": lambda f: L0(f) & (f["breadth"] >= .5),
-    "L7 = L1 + breadth>=50% + 200EMA rising": lambda f: L0(f) & (f["ext20"] <= .03) & (f["breadth"] >= .5) & (f["slope200"] > 0),
-    "L8 = L7 + prior squeeze": lambda f: L0(f) & (f["ext20"] <= .03) & (f["breadth"] >= .5) & (f["slope200"] > 0) & (f["sq10"] <= .3),
-    "D0 dip in uptrend (RS>=70, 200EMA rising, near EMA50, RSI 40-55)": DIP,
-    "D1 = D0 + RS>=80": lambda f: DIP(f) & (f["rs"] >= 80),
-    "D2 = D0 + breadth>=50%": lambda f: DIP(f) & (f["breadth"] >= .5),
-    "D3 = D1 + breadth>=50%": lambda f: DIP(f) & (f["rs"] >= 80) & (f["breadth"] >= .5),
+    "L2 leader breakout after squeeze": SQ,
+    "L9 = L2 + early (<=3% above prior 20d high)": lambda f: SQ(f) & (f["ext20"] <= .03),
+    "L9b = L9 + RS>=90": lambda f: SQ(f) & (f["ext20"] <= .03) & (f["rs"] >= 90),
+    "L9c = L9 + 200EMA rising": lambda f: SQ(f) & (f["ext20"] <= .03) & (f["slope200"] > 0),
+    "L9d = L9, vol>=2x": lambda f: L0(f) & (f["sq10"] <= .3) & (f["ext20"] <= .03) & (f["vol3"] >= 2),
+    "L9e = L9, looser (RS>=70, >=90% of 52w high)": lambda f: (f["hi52"] >= .90) & (f["rs"] >= 70) & (f["vol3"] >= 1.5) & f["brk20"] & (f["sq10"] <= .3) & (f["ext20"] <= .03),
+    "L9f = L9, tighter squeeze (<=15%)": lambda f: L0(f) & (f["sq10"] <= .15) & (f["ext20"] <= .03),
+    "W0 pre-breakout watch: tight, within 3% below 20d high, RS>=80, >=92% of 52w high": W0,
+    "W1 = W0 + accumulation (up/down vol>=1.2)": lambda f: W0(f) & (f["ud"] >= 1.2),
+    "W2 = W0 + RS>=90": lambda f: W0(f) & (f["rs"] >= 90),
+    "W3 = W0 + within 1.5% of the high": lambda f: (f["hi52"] >= .92) & (f["rs"] >= 80) & (f["bbw_pct"] <= .3) & f["ext20"].between(-.015, -0.0001) & (f["slope200"] > 0),
 }
 STOP, TGT, MAXH = 0.05, 0.10, 20
 BUCKET_FEATURES = ["dist", "vol3", "rsi", "rs", "rs_chg", "bbw_pct", "slope200", "below120", "hi52", "mom20", "mom60", "ud", "atrp", "clv"]
