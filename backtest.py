@@ -16,23 +16,13 @@ Cv = lambda **kw: (lambda f: engine.precross(f, kw))
 Vr = lambda **kw: (lambda f: engine.vreclaim(f, kw))
 base = dict(age=5, hi=.12)
 VARIANTS = {
-    "REF: leader breakout (previous prod)": lambda f: engine.breakout(f),
-    "REF: ZS12 slope>=0 (blocked INDGN)": Zv(slope=0.0, **base),
-    "S1 slope>=-0.5%": Zv(slope=-.005, **base),
-    "S2 slope>=-1%": Zv(slope=-.01, **base),
-    "S3 slope>=-0.5%, volume over 10 bars": Zv(slope=-.005, volcol="vol10", **base),
-    "S4 slope>=-0.5%, tangle<=6%": Zv(slope=-.005, clust=.06, **base),
-    "S5 slope>=-0.5%, RSI 50-80": Zv(slope=-.005, rsi=(50, 80), **base),
-    "S6 slope>=-1%, age<=3, dist<=8%": Zv(slope=-.01, age=3, hi=.08),
-    "S7 slope>=-0.5%, no 21>50 rule": Zv(slope=-.005, xage=9999, **base),
-    "S8 slope>=-0.5% + RS>=30": Zv(slope=-.005, rs=30, **base),
-    "S9 slope>=-1%, vol10>=2x": Zv(slope=-.01, volcol="vol10", vol=2.0, **base),
-    "S10 slope>=-0.5%, first 2 days (age<=1), dist<=8%": Zv(slope=-.005, age=1, hi=.08),
-    "S11 slope>=-2% (old default), age<=5, dist<=12%": Zv(slope=-.02, **base),
-    "K1 CUPID V-reclaim (>=12% below, vol10>=3x, RSI>=55)": Vr(),
-    "K2 V-reclaim, vol10>=5x": Vr(vol=5.0),
-    "K3 V-reclaim, depth>=20%": Vr(depth=-.20),
-    "K4 V-reclaim + RS>=30": lambda f: engine.vreclaim(f) & (f["rs"] >= 30),
+    "PROD: 200EMA zone break (engine.zone_prod)": lambda f: engine.zone_prod(f),
+    "PROD + RS>=30 (stronger names)": lambda f: engine.zone_prod(f) & (f["rs"] >= 30),
+    "PROD, first day only (age=0)": lambda f: engine.zone_prod(f) & (f["astack"] == 0),
+    "PROD, days 0-2": lambda f: engine.zone_prod(f) & (f["astack"] <= 2),
+    "PROD, dist <= 5%": lambda f: engine.zone_prod(f) & (f["dist"] <= .05),
+    "REF: old TRIGGER (price reclaims 200EMA)": lambda f: engine.trigger(f),
+    "REF: CUPID V-reclaim": lambda f: engine.vreclaim(f),
 }
 STOP, TGT, MAXH = 0.05, 0.10, 20
 BUCKET_FEATURES = ["clust_pre", "astack", "dist", "vol3", "rsi", "rs", "rs_chg", "bbw_pct", "slope200", "below120", "hi52", "mom20", "mom60", "ud", "atrp", "clv"]
