@@ -15,14 +15,19 @@ Zv = lambda **kw: (lambda f: engine.zone(f, kw))
 Cv = lambda **kw: (lambda f: engine.precross(f, kw))
 Vr = lambda **kw: (lambda f: engine.vreclaim(f, kw))
 base = dict(age=5, hi=.12)
+nat_risk = lambda f: 1 - (f["low10"] * 0.995).clip(upper=f["close"] * (1 - 2 * f["atrp"])) / f["close"]     # stop distance before the 8% cap
+P_ = lambda f: engine.zone_prod(f)
 VARIANTS = {
-    "PROD: 200EMA zone break (engine.zone_prod)": lambda f: engine.zone_prod(f),
-    "PROD + RS>=30 (stronger names)": lambda f: engine.zone_prod(f) & (f["rs"] >= 30),
-    "PROD, first day only (age=0)": lambda f: engine.zone_prod(f) & (f["astack"] == 0),
-    "PROD, days 0-2": lambda f: engine.zone_prod(f) & (f["astack"] <= 2),
-    "PROD, dist <= 5%": lambda f: engine.zone_prod(f) & (f["dist"] <= .05),
-    "REF: old TRIGGER (price reclaims 200EMA)": lambda f: engine.trigger(f),
-    "REF: CUPID V-reclaim": lambda f: engine.vreclaim(f),
+    "PROD (current)": P_,
+    "PROD, no V-dip: never >5% below 200EMA in last 20 bars": lambda f: P_(f) & (f["min20dist"] >= -.05),
+    "PROD, never >8% below in last 20 bars": lambda f: P_(f) & (f["min20dist"] >= -.08),
+    "PROD, never >12% below in last 20 bars": lambda f: P_(f) & (f["min20dist"] >= -.12),
+    "PROD, V-dip subset (>8% below in last 20 bars)": lambda f: P_(f) & (f["min20dist"] < -.08),
+    "PROD, dist <= 8% above 200EMA": lambda f: P_(f) & (f["dist"] <= .08),
+    "PROD, volume >= 2.5x": lambda f: P_(f) & (f["vol3"] >= 2.5),
+    "PROD, natural stop <= 8% (not capped)": lambda f: P_(f) & (nat_risk(f) <= .08),
+    "PROD, natural stop > 8% (capped)": lambda f: P_(f) & (nat_risk(f) > .08),
+    "PROD, natural stop <= 6%": lambda f: P_(f) & (nat_risk(f) <= .06),
 }
 STOP, TGT, MAXH = 0.05, 0.10, 20
 BUCKET_FEATURES = ["clust_pre", "astack", "dist", "vol3", "rsi", "rs", "rs_chg", "bbw_pct", "slope200", "below120", "hi52", "mom20", "mom60", "ud", "atrp", "clv"]
