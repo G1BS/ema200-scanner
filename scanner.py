@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NSE early-leader scanner: breakout-after-squeeze + pre-breakout watch. Rules live in engine.py (validated by backtest.py)."""
+"""NSE 200-EMA zone scanner: price + 21/50 EMAs breaking up through the tangled 21/50/200 EMA stack. Rule: engine.zone_prod (validated by backtest.py)."""
 import io, os, re, sys, json, time, logging
 from html import escape
 from pathlib import Path
@@ -24,10 +24,10 @@ SEGMENTS = [("Nifty 50", "ind_nifty50list.csv"), ("Next 50", "ind_niftynext50lis
             ("Midcap 150", "ind_niftymidcap150list.csv"), ("Smallcap 250", "ind_niftysmallcap250list.csv"),
             ("Microcap 250", "ind_niftymicrocap250_list.csv")]
 OTHER = "Others"
-COLS = ["symbol", "segment", "close", "rs", "hi52", "vol3", "ext20", "sq", "stop", "risk", "trig", "gap"]
+COLS = ["symbol", "segment", "close", "dist", "age", "x2150", "vol", "rsi", "rs", "tangle", "slope", "stop", "risk"]
 MAX_DE = float(os.getenv("MAX_DE", 100))                   # yfinance debtToEquity is in % (100 = 1.0x)
-NOTE_BT = ("Backtest (5y, ~1,900 stocks): breakouts beat the average stock by ~+0.8-0.9pp over 10 days and +1-1.6pp over 20, "
-           "~50% of the time. Modest edge, not a guarantee. Respect the stop.")
+NOTE_BT = ("Backtest (5y, ~1,900 stocks): this setup beat the average stock by ~+0.4pp over 10 days and ~+0.7pp over 20, in-sample and "
+           "out-of-sample. Small edge: size small and use the stop. Reclaims from far below a falling 200 EMA tested negative and are excluded.")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("radar")
@@ -130,42 +130,39 @@ def fetch_info(sym: str) -> dict:
 
 # ------------------------------------------------------------------ scan
 def scan(data: dict, seg: dict | None = None):
-    """Returns (breakouts df, watch df, stats). Rules from engine; levels computed here."""
+    """Returns (zone df, stats). Rule from engine.zone_prod; levels computed here."""
     seg = seg or {}
     if not data:
-        return pd.DataFrame(columns=COLS), pd.DataFrame(columns=COLS), {}
+        return pd.DataFrame(columns=COLS), {}
     latest = max(d.index[-1] for d in data.values())
     ok = {s: d for s, d in data.items() if len(d) >= MIN_BARS and (latest - d.index[-1]).days <= MAX_STALE_DAYS}
     closes = pd.DataFrame({s: d["Close"] for s, d in ok.items()})
-    rs, rs_chg = engine.rs_panel(closes)
+    rs, _ = engine.rs_panel(closes)
     above = (closes.iloc[-1] > closes.ewm(span=200, adjust=False).mean().iloc[-1])[closes.iloc[-1].notna()]
-    bk, wt, n = [], [], 0
+    rows, n = [], 0
     for sym, d in ok.items():
         c = d["Close"]
         if c.iloc[-1] < MIN_PRICE or (c * d["Volume"].fillna(0)).tail(20).mean() < MIN_AVG_VALUE:
             continue
         n += 1
         f = engine.features(d)
-        f["rs"], f["rs_chg"] = rs[sym].reindex(f.index), rs_chg[sym].reindex(f.index)
+        f["rs"] = rs[sym].reindex(f.index)
         r = f.iloc[-1:]
-        is_b, is_w = bool(engine.breakout(r).iloc[0]), bool(engine.watch(r).iloc[0])
-        if not (is_b or is_w):
+        if not bool(engine.zone_prod(r).iloc[0]):
             continue
         x = r.iloc[0]
         cl = float(x["close"])
         # stop: below the 10-day low but at least 2x ATR away (daily noise), never wider than MAX_RISK
         stop = max(min(float(x["low10"]) * 0.995, cl * (1 - 2 * float(x["atrp"]))), cl * (1 - MAX_RISK))
-        trig = float(x["close"]) / (1 + float(x["ext20"]))            # prior 20-day high
-        row = {"symbol": sym, "segment": seg.get(sym, OTHER), "close": round(float(x["close"]), 2), "rs": int(round(x["rs"])),
-               "hi52": round(float(x["hi52"]) * 100, 1), "vol3": round(float(x["vol3"]), 1), "ext20": round(float(x["ext20"]) * 100, 1),
-               "sq": round(float(x["bbw_pct"]) * 100), "stop": round(stop, 2), "risk": round((1 - stop / float(x["close"])) * 100, 1),
-               "trig": round(trig, 2), "gap": round((trig / float(x["close"]) - 1) * 100, 1)}
-        (bk if is_b else wt).append(row)
-    sort = lambda rows, by: pd.DataFrame(rows).sort_values(by, ascending=False).reset_index(drop=True) if rows else pd.DataFrame(columns=COLS)
-    bk, wt = sort(bk, ["rs", "vol3"]), sort(wt, ["rs"])
-    stats = {"breadth": float(above.mean()) if len(above) else None, "scanned": n, "asof": latest.date(),
-             "n_bk": len(bk), "n_wt": len(wt)}
-    return bk, wt, stats
+        rows.append({"symbol": sym, "segment": seg.get(sym, OTHER), "close": round(cl, 2), "dist": round(float(x["dist"]) * 100, 1),
+                     "age": int(x["astack"]), "x2150": int(x["a2150"]), "vol": round(float(x[engine.ZP.get("volcol", "vol3")]), 1),
+                     "rsi": int(round(x["rsi"])), "rs": int(round(x["rs"])) if x["rs"] == x["rs"] else 0,
+                     "tangle": round(float(x["clust_pre"]) * 100, 1), "slope": round(float(x["slope200"]) * 100, 2),
+                     "stop": round(stop, 2), "risk": round((1 - stop / cl) * 100, 1)})
+    zn = pd.DataFrame(rows, columns=COLS)
+    zn = zn.sort_values(["age", "rs"], ascending=[True, False]).reset_index(drop=True)      # freshest first, then strongest
+    stats = {"breadth": float(above.mean()) if len(above) else None, "scanned": n, "asof": latest.date(), "n_zone": len(zn)}
+    return zn, stats
 
 
 def enrich(df: pd.DataFrame) -> pd.DataFrame:
@@ -187,9 +184,12 @@ def enrich(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
-def spark(data, symbols) -> dict:
-    return {s: (data[s]["Close"].tail(90).to_numpy(), data[s]["Close"].ewm(span=200, adjust=False).mean().tail(90).to_numpy())
-            for s in symbols}
+def spark(data, symbols, n=120) -> dict:
+    out = {}
+    for s in symbols:
+        c = data[s]["Close"]
+        out[s] = {"c": c.tail(n).to_numpy(), **{k: c.ewm(span=sp, adjust=False).mean().tail(n).to_numpy() for k, sp in (("e21", 21), ("e50", 50), ("e200", 200))}}
+    return out
 
 
 # ------------------------------------------------------------------ state / diff
@@ -215,35 +215,27 @@ def _tv(sym: str) -> str:
     return re.sub(r"[&-]", "_", sym)      # TradingView writes M&M as M_M, BAJAJ-AUTO as BAJAJ_AUTO
 
 
-def build_alert(bk: pd.DataFrame, wt: pd.DataFrame, base: dict, failed: list[str] | None = None) -> str:
+def build_alert(zn: pd.DataFrame, base: dict, failed: list[str] | None = None, total: int | None = None) -> str:
     link = lambda s: f'<a href="https://www.tradingview.com/chart/?symbol=NSE%3A{_tv(s)}">{escape(s)}</a>'
-    out, add = [], []
-
-    def section(title, sub, df, key, fmt):
-        b = base.get(key)
-        names = df["symbol"].tolist() if len(df) else []
-        out.append(f"<b>{title} · {len(names)}</b> {sub}")
-        for r in df.itertuples():
-            new = b is None or r.symbol not in b
-            if new:
-                add.append(r.symbol)
-            out.append(f"{'🆕' if new else '✅'} {link(r.symbol)} · {fmt(r)}")
-        if not names:
-            out.append("none today")
-        gone = [s for s in (b or []) if s not in names]
-        if gone:
-            out.append("➖ Dropped: " + ", ".join(escape(s) for s in gone))
-        out.append("")
-
-    section("🚀 Breakouts", "(leaders out of a tight squeeze)", bk, "bk",
-            lambda r: f"entry ~{r.close:g} · stop {r.stop:g} (−{r.risk:g}%) · vol {r.vol3:g}×")
-    section("👀 Watch", "(set alert at the level)", wt, "wt",
-            lambda r: f"buy above {r.trig:g} (+{r.gap:g}%) · stop {r.stop:g} (−{r.risk:g}%)")
+    b = base.get("zn")
+    names = zn["symbol"].tolist() if len(zn) else []
+    out, add = [f"<b>🎯 200 EMA zone breaks · {total if total is not None else len(names)}</b> (price + 21/50 EMAs breaking up through the 200 EMA)"], []
+    for r in zn.itertuples():
+        new = b is None or r.symbol not in b
+        if new:
+            add.append(r.symbol)
+        day = "day 0" if r.age == 0 else f"day {r.age}"
+        out.append(f"{'🆕' if new else '✅'} {link(r.symbol)} · {r.dist:+g}% vs 200EMA · {day} · vol {r.vol:g}× · RSI {r.rsi} · stop {r.stop:g} (−{r.risk:g}%)")
+    if not names:
+        out.append("none today")
+    gone = [s for s in (b or []) if s not in names]
+    if gone:
+        out.append("➖ Dropped: " + ", ".join(escape(s) for s in gone))
     if add:
-        out.append("Add new to TradingView (tap to copy):\n<code>" + ",".join("NSE:" + _tv(s) for s in add) + "</code>\n")
+        out.append("\nAdd new to TradingView (tap to copy):\n<code>" + ",".join("NSE:" + _tv(s) for s in add) + "</code>")
     if failed:
-        out.append("⚠️ segment list unavailable: " + ", ".join(failed))
-    out.append(f"<i>{escape(NOTE_BT)}</i>")
+        out.append("\n⚠️ segment list unavailable: " + ", ".join(failed))
+    out.append(f"\n<i>{escape(NOTE_BT)}</i>")
     return "\n".join(out)
 
 
@@ -299,38 +291,32 @@ def main() -> int:
     STAGE[0] = "segments"
     seg, failed = load_segments()
     STAGE[0] = "scan"
-    bk, wt, stats = scan(data, seg)
-    if len(wt) and len(bk):
-        wt = wt[~wt["symbol"].isin(bk["symbol"])].reset_index(drop=True)
-    stats["n_wt"] = len(wt)
-    bk_all, wt_all = len(bk), len(wt)
-    bk, wt = enrich(bk.head(PICK_MAX)), enrich(wt.head(PICK_MAX))
+    zn_all, stats = scan(data, seg)
+    total = len(zn_all)
+    zn = enrich(zn_all.head(PICK_MAX))
     asof = stats["asof"]
     summary = os.getenv("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as f:
-            f.write(f"### {asof}: {bk_all} breakouts, {wt_all} watch ({stats['scanned']} stocks scanned)\n\n")
-            for title, df in (("Breakouts", bk), ("Watch", wt)):
-                f.write(f"**{title}**\n\n| Symbol | Segment | Sector | Close | RS | 52w% | Vol× | Above 20d high % | Stop | Risk % |\n|---|---|---|---|---|---|---|---|---|---|\n")
-                for r in df.itertuples():
-                    f.write(f"| {r.symbol} | {r.segment} | {r.sector} | {r.close} | {r.rs} | {r.hi52} | {r.vol3} | {r.ext20} | {r.stop} | {r.risk} |\n")
-                f.write("\n")
-    log.info("%d breakouts, %d watch as of %s", bk_all, wt_all, asof)
+            f.write(f"### {asof}: {total} stocks breaking up through the 200 EMA zone ({stats['scanned']} scanned)\n\n"
+                    "| Symbol | Segment | Sector | Close | vs 200EMA % | Day | Vol× | RSI | RS | Stop | Risk % |\n|---|---|---|---|---|---|---|---|---|---|---|\n")
+            for r in zn.itertuples():
+                f.write(f"| {r.symbol} | {r.segment} | {r.sector} | {r.close} | {r.dist} | {r.age} | {r.vol} | {r.rsi} | {r.rs} | {r.stop} | {r.risk} |\n")
+    log.info("%d zone breaks as of %s", total, asof)
 
     STAGE[0] = "render"
     pngs = None
     try:
         import dashboard
         stats["nifty"] = nifty_vs_ema()
-        shown = pd.concat([bk, wt]) if len(bk) + len(wt) else bk
-        pngs = dashboard.render_all(bk, wt, spark(data, shown["symbol"] if len(shown) else []), stats)
+        pngs = dashboard.render_all(zn, spark(data, zn["symbol"]), stats)
     except Exception as e:
         NOTE[0] = f"render {type(e).__name__}: {str(e)[:80]}"
         log.exception("render failed")
     STAGE[0] = "notify"
-    base = load_baseline(asof, {"bk": bk["symbol"].tolist() if len(bk) else [], "wt": wt["symbol"].tolist() if len(wt) else []})
-    msg = build_alert(bk, wt, base, failed)
-    cap = f"Early Leader Radar · {asof} · {bk_all} breakouts · {wt_all} watch"
+    base = load_baseline(asof, {"zn": zn["symbol"].tolist()})
+    msg = build_alert(zn, base, failed, total)
+    cap = f"200 EMA Zone Radar · {asof} · {total} stocks"
     if pngs and notify_photo(pngs[0], cap):
         return 7 if not notify(msg) else 4 if failed else 0
     ok = notify(msg)                                  # text fallback keeps the alert flowing
