@@ -49,7 +49,7 @@ def features(d: pd.DataFrame) -> pd.DataFrame:
         "age": _age((c < e200).to_numpy()), "eage": _age((e21 < e200).to_numpy()),
         "below120": (c < e200).astype(float).rolling(120).mean(),
         "slope200": e200 / e200.shift(20) - 1,
-        "volx": volx, "vol3": volx.rolling(3, min_periods=1).max(), "vol20": volx.rolling(20, min_periods=1).max(),
+        "volx": volx, "vol3": volx.rolling(3, min_periods=1).max(), "vol20": volx.rolling(20, min_periods=1).max(), "vol10": volx.rolling(10, min_periods=1).max(),
         "rsi": rsi, "rsi5": rsi.shift(5), "clv": ((c - l) / rng).fillna(0.5),
         "bbw_pct": bbw.rolling(120).rank(pct=True), "ud": upv / dnv.replace(0, np.nan),
         "atrp": tr.ewm(alpha=1 / 14, adjust=False).mean() / c,
@@ -57,6 +57,7 @@ def features(d: pd.DataFrame) -> pd.DataFrame:
         "ema50": e50, "clust": clust, "clust_pre": clust.rolling(15, min_periods=5).min(),
         "astack": _age((c <= top).to_numpy()), "a2150": _age((e21 < e50).to_numpy()),
         "a50200": _age((e50 < e200).to_numpy()), "arsi50": _age((rsi < 50).to_numpy()),
+        "min20dist": (c / e200 - 1).rolling(20, min_periods=5).min(),
         "hi52": c / c.rolling(252).max(),
         "brk50": c > c.shift(1).rolling(50).max(), "brk20": c > c.shift(1).rolling(20).max(),
         "mom20": c / c.shift(20) - 1, "mom60": c / c.shift(60) - 1,
@@ -121,7 +122,7 @@ def zone(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
     21 EMA crossed above the 50 within `xage` bars, volume surge, RSI strong and rising."""
     p = {**Z, **(p or {})}
     s = ((f["dist"].between(p["lo"], p["hi"])) & (f["clust_pre"] <= p["clust"]) & (f["astack"] >= 0) & (f["astack"] <= p["age"])
-         & (f["a2150"] >= 0) & (f["a2150"] <= p["xage"]) & (f["vol3"] >= p["vol"]) & f["rsi"].between(*p["rsi"])
+         & (f["a2150"] >= 0) & (f["a2150"] <= p["xage"]) & (f[p.get("volcol", "vol3")] >= p["vol"]) & f["rsi"].between(*p["rsi"])
          & (f["rsi"] > f["rsi5"]) & (f["slope200"] >= p["slope"]))
     if p.get("rs"):
         s &= f["rs"] >= p["rs"]
@@ -149,3 +150,10 @@ ZP = dict(lo=-.03, hi=.12, clust=.04, age=5, xage=10, vol=1.5, rsi=(50, 72), slo
 
 def zone_prod(f: pd.DataFrame, slope: float | None = None) -> pd.Series:
     return zone(f, {**ZP, **({} if slope is None else {"slope": slope})})
+
+
+def vreclaim(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
+    """CUPID-type: sharp V from far below, first closes above the 200 EMA, big volume in the last 10 bars, strong RSI."""
+    p = {**dict(age=3, hi=.08, depth=-.12, vol=3.0, rsi=55), **(p or {})}
+    return ((f["age"] >= 0) & (f["age"] <= p["age"]) & (f["dist"] <= p["hi"]) & (f["min20dist"] <= p["depth"])
+            & (f["vol10"] >= p["vol"]) & (f["rsi"] >= p["rsi"]))

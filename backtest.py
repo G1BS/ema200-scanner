@@ -13,27 +13,26 @@ HOLD = (5, 10, 20)
 
 Zv = lambda **kw: (lambda f: engine.zone(f, kw))
 Cv = lambda **kw: (lambda f: engine.precross(f, kw))
+Vr = lambda **kw: (lambda f: engine.vreclaim(f, kw))
+base = dict(age=5, hi=.12)
 VARIANTS = {
-    "PROD zone (engine.zone_prod)": lambda f: engine.zone_prod(f),
     "REF: leader breakout (previous prod)": lambda f: engine.breakout(f),
-    "REF: Z0 EMA-stack break (default)": Zv(),
-    "REF: Z11 slope>=0": Zv(slope=0.0),
-    "ZS1 slope>=0 + RS>=50": Zv(slope=0.0, rs=50),
-    "ZS2 slope>=0 + RS>=30": Zv(slope=0.0, rs=30),
-    "ZS3 slope>=0.5% + RS>=50": Zv(slope=0.005, rs=50),
-    "ZS4 ZS1 + dist -3..+12%": Zv(slope=0.0, rs=50, hi=.12),
-    "ZS5 ZS1 + age<=5": Zv(slope=0.0, rs=50, age=5),
-    "ZS6 ZS1 no 21>50 cross rule": Zv(slope=0.0, rs=50, xage=9999),
-    "ZS7 ZS1 no tangle rule": Zv(slope=0.0, rs=50, clust=1.0),
-    "ZS8 ZS1 + vol>=2x": Zv(slope=0.0, rs=50, vol=2.0),
-    "ZS9 ZS1 no volume rule": Zv(slope=0.0, rs=50, vol=0),
-    "ZS10 ZS1 RSI 50-100": Zv(slope=0.0, rs=50, rsi=(50, 100)),
-    "ZS11 ZS1 + 50EMA crossed 200 within 20 bars": Zv(slope=0.0, rs=50, x50=20),
-    "ZS12 slope>=0, no RS, age<=5, dist..+12%": Zv(slope=0.0, age=5, hi=.12),
-    "ZS13 ZS1 + breadth>=40%": Zv(slope=0.0, rs=50, breadth=.4),
-    "ZS14 ZS1 nearer: dist -2..+5%": Zv(slope=0.0, rs=50, lo=-.02, hi=.05),
-    "C5 coil + slope>=0 + RS>=50": Cv(slope=0.0, rs=50),
-    "C6 coil + slope>=0 + RS>=50 + vol>=1.5": Cv(slope=0.0, rs=50, vol=1.5),
+    "REF: ZS12 slope>=0 (blocked INDGN)": Zv(slope=0.0, **base),
+    "S1 slope>=-0.5%": Zv(slope=-.005, **base),
+    "S2 slope>=-1%": Zv(slope=-.01, **base),
+    "S3 slope>=-0.5%, volume over 10 bars": Zv(slope=-.005, volcol="vol10", **base),
+    "S4 slope>=-0.5%, tangle<=6%": Zv(slope=-.005, clust=.06, **base),
+    "S5 slope>=-0.5%, RSI 50-80": Zv(slope=-.005, rsi=(50, 80), **base),
+    "S6 slope>=-1%, age<=3, dist<=8%": Zv(slope=-.01, age=3, hi=.08),
+    "S7 slope>=-0.5%, no 21>50 rule": Zv(slope=-.005, xage=9999, **base),
+    "S8 slope>=-0.5% + RS>=30": Zv(slope=-.005, rs=30, **base),
+    "S9 slope>=-1%, vol10>=2x": Zv(slope=-.01, volcol="vol10", vol=2.0, **base),
+    "S10 slope>=-0.5%, first 2 days (age<=1), dist<=8%": Zv(slope=-.005, age=1, hi=.08),
+    "S11 slope>=-2% (old default), age<=5, dist<=12%": Zv(slope=-.02, **base),
+    "K1 CUPID V-reclaim (>=12% below, vol10>=3x, RSI>=55)": Vr(),
+    "K2 V-reclaim, vol10>=5x": Vr(vol=5.0),
+    "K3 V-reclaim, depth>=20%": Vr(depth=-.20),
+    "K4 V-reclaim + RS>=30": lambda f: engine.vreclaim(f) & (f["rs"] >= 30),
 }
 STOP, TGT, MAXH = 0.05, 0.10, 20
 BUCKET_FEATURES = ["clust_pre", "astack", "dist", "vol3", "rsi", "rs", "rs_chg", "bbw_pct", "slope200", "below120", "hi52", "mom20", "mom60", "ud", "atrp", "clv"]
