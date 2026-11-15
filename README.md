@@ -1,10 +1,10 @@
-# NSE Early Leader Radar
-Daily scan of all NSE EQ stocks (liquid only: price >= 20, 20d traded value >= INR 1 crore).
+# NSE 200 EMA Zone Radar
+Daily scan of all liquid NSE EQ stocks (price >= 20, 20d traded value >= INR 1 crore).
 
-- **Breakouts**: RS >= 80 leaders within 5% of their 52-week high, breaking a 20-day high (<= 3% above it) on >= 1.5x volume out of a tight squeeze, 200 EMA rising.
-- **Watch**: the same leaders still coiled within 1.5% under the 20-day high (set an alert at the level).
-- Levels: stop under the 10-day low / 2x ATR (max 8% away).
-- Rules live in `engine.py` and are validated by `backtest.py` (manual workflow `backtest`): 5y, full NSE universe, excess returns vs the average stock, in/out-of-sample split.
+**Rule (engine.zone_prod):** price closes above the whole 21/50/200 EMA stack within the last 5 days, after the EMAs were tangled
+(<= 4% apart), 21 EMA crossed above the 50 within 10 bars, price -3%..+12% from the 200 EMA, volume >= 1.5x (3 bars),
+RSI 50-72 and rising, 200 EMA flat or rising (slope >= -0.5% per 20 bars). Stop: under the 10-day low / 2x ATR (max 8%).
 
-Setup: push to GitHub, add secrets TELEGRAM_TOKEN / TELEGRAM_CHAT_ID, run workflow `ema200-scan`. Runs Mon-Fri 17:00 IST.
-Tunables (env): PICK_MAX, MIN_PRICE, MIN_AVG_VALUE, MAX_RISK.
+Validated with `backtest.py` (manual workflow `backtest`): 5y, ~1,900 NSE stocks, excess vs the average stock:
++0.4pp over 10 days, +0.7pp over 20, in-sample and out-of-sample. `check.py` replays the rule on named stocks.
+Setup: secrets TELEGRAM_TOKEN / TELEGRAM_CHAT_ID, run workflow `ema200-scan`. Schedule: Mon-Fri 17:00 IST.
