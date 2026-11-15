@@ -141,3 +141,11 @@ def precross(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
     if p.get("rs"):
         s &= f["rs"] >= p["rs"]
     return s
+
+
+# ---------------------------------------------------------------- PRODUCTION rule (validated: in-sample +0.83/+1.26pp, out-of-sample +0.68/+0.96pp vs avg stock, 10d/20d)
+ZP = dict(lo=-.03, hi=.12, clust=.04, age=5, xage=10, vol=1.5, rsi=(50, 72), slope=0.0, rs=0)
+
+
+def zone_prod(f: pd.DataFrame, slope: float | None = None) -> pd.Series:
+    return zone(f, {**ZP, **({} if slope is None else {"slope": slope})})

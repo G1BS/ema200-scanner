@@ -1,5 +1,11 @@
 name: backtest
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      cmd:
+        description: "command"
+        default: "python backtest.py"
+
 permissions:
   contents: write
 jobs:
@@ -12,7 +18,7 @@ jobs:
         with: { python-version: "3.11", cache: pip }
       - run: pip install -r requirements.txt
       - id: bt
-        run: python backtest.py
+        run: ${{ inputs.cmd || 'python backtest.py' }}
         continue-on-error: true
       - name: Publish report to a temporary branch
         if: always()

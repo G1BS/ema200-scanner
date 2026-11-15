@@ -14,6 +14,7 @@ HOLD = (5, 10, 20)
 Zv = lambda **kw: (lambda f: engine.zone(f, kw))
 Cv = lambda **kw: (lambda f: engine.precross(f, kw))
 VARIANTS = {
+    "PROD zone (engine.zone_prod)": lambda f: engine.zone_prod(f),
     "REF: leader breakout (previous prod)": lambda f: engine.breakout(f),
     "REF: Z0 EMA-stack break (default)": Zv(),
     "REF: Z11 slope>=0": Zv(slope=0.0),
