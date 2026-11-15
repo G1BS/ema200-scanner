@@ -127,6 +127,8 @@ def zone(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
         s &= f["rs"] >= p["rs"]
     if p.get("breadth"):
         s &= f["breadth"] >= p["breadth"]
+    if p.get("x50"):
+        s &= (f["a50200"] >= 0) & (f["a50200"] <= p["x50"])        # 50 EMA crossed above the 200 EMA recently
     return s
 
 
