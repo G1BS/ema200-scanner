@@ -54,6 +54,7 @@ def features(d: pd.DataFrame) -> pd.DataFrame:
         "brk50": c > c.shift(1).rolling(50).max(), "brk20": c > c.shift(1).rolling(20).max(),
         "mom20": c / c.shift(20) - 1, "mom60": c / c.shift(60) - 1,
         "sq10": bbw.rolling(120).rank(pct=True).rolling(10).min(),
+        "ext20": c / c.shift(1).rolling(20).max() - 1,          # how far above the prior 20-day high (0 = just broke out)
     }, index=d.index)
 
 

@@ -11,32 +11,40 @@ MIN_PRICE = float(os.getenv("BT_MIN_PRICE", 20))
 PERIOD = os.getenv("BT_PERIOD", "5y")
 HOLD = (5, 10, 20)
 
+L0 = lambda f: (f["hi52"] >= .95) & (f["rs"] >= 80) & (f["vol3"] >= 1.5) & f["brk20"]
+DIP = lambda f: (f["rs"] >= 70) & (f["slope200"] > 0) & ((f["close"] / f["ema50"] - 1).abs() <= .03) & f["rsi"].between(40, 55)
 VARIANTS = {
-    "TRIGGER (default)": lambda f: engine.trigger(f),
-    "TRIGGER vol>=2x": lambda f: engine.trigger(f, dict(trig_vol=2.0)),
-    "TRIGGER vol>=3x": lambda f: engine.trigger(f, dict(trig_vol=3.0)),
-    "TRIGGER no volume rule": lambda f: engine.trigger(f, dict(trig_vol=0)),
-    "TRIGGER ext<=3%": lambda f: engine.trigger(f, dict(trig_ext=0.03)),
-    "TRIGGER age<=1": lambda f: engine.trigger(f, dict(trig_age=1)),
-    "TRIGGER age<=5, ext<=8%": lambda f: engine.trigger(f, dict(trig_age=5, trig_ext=0.08)),
-    "TRIGGER RSI 50-100": lambda f: engine.trigger(f, dict(trig_rsi=(50, 100))),
-    "TRIGGER + RS>=60": lambda f: engine.trigger(f) & (f["rs"] >= 60),
-    "TRIGGER + RS rising>=10": lambda f: engine.trigger(f) & (f["rs_chg"] >= 10),
-    "COIL (default)": lambda f: engine.coil(f),
-    "COIL no squeeze rule": lambda f: engine.coil(f, dict(coil_sq=1.0)),
-    "COIL tighter (<=15% pct)": lambda f: engine.coil(f, dict(coil_sq=0.15)),
-    "COIL + RS>=50": lambda f: engine.coil(f) & (f["rs"] >= 50),
-    "OLD strict rule": lambda f: engine.old_strict(f),
-    # --- trend-leader families
-    "LEADER breakout: new 50d high, vol>=1.5x, RS>=70, 200EMA rising": lambda f: f["brk50"] & (f["vol3"] >= 1.5) & (f["rs"] >= 70) & (f["slope200"] > 0) & (f["dist"] > 0),
-    "LEADER breakout + prior squeeze": lambda f: f["brk50"] & (f["vol3"] >= 1.5) & (f["rs"] >= 70) & (f["slope200"] > 0) & (f["sq10"] <= 0.3),
-    "NEAR 52w high (>=95%), RS>=80, vol>=1.5x, new 20d high": lambda f: (f["hi52"] >= .95) & (f["rs"] >= 80) & (f["vol3"] >= 1.5) & f["brk20"],
-    "RS>=90 and new 50d high": lambda f: (f["rs"] >= 90) & f["brk50"],
-    "DIP in uptrend: RS>=70, 200EMA rising, within 3% of EMA50, RSI 40-55": lambda f: (f["rs"] >= 70) & (f["slope200"] > 0) & ((f["close"] / f["ema50"] - 1).abs() <= .03) & f["rsi"].between(40, 55),
-    "TRIGGER + RS>=80": lambda f: engine.trigger(f) & (f["rs"] >= 80),
-    "TRIGGER + RS>=60 + 200EMA flat/up": lambda f: engine.trigger(f, dict(slope_min=-0.01)) & (f["rs"] >= 60),
+    "REF: TRIGGER (200EMA reclaim)": lambda f: engine.trigger(f),
+    "REF: COIL (under 200EMA)": lambda f: engine.coil(f),
+    "REF: OLD strict rule": lambda f: engine.old_strict(f),
+    "L0 leader: >=95% of 52w high, RS>=80, vol>=1.5x, new 20d high": L0,
+    "L1 = L0 + early (<=3% above prior 20d high)": lambda f: L0(f) & (f["ext20"] <= .03),
+    "L2 = L0 + prior squeeze": lambda f: L0(f) & (f["sq10"] <= .3),
+    "L3 = L0 + 200EMA rising": lambda f: L0(f) & (f["slope200"] > 0),
+    "L4 = L0 + RS>=90": lambda f: L0(f) & (f["rs"] >= 90),
+    "L5 = L0 + vol>=2.5x": lambda f: L0(f) & (f["vol3"] >= 2.5),
+    "L6 = L0 + market breadth>=50%": lambda f: L0(f) & (f["breadth"] >= .5),
+    "L7 = L1 + breadth>=50% + 200EMA rising": lambda f: L0(f) & (f["ext20"] <= .03) & (f["breadth"] >= .5) & (f["slope200"] > 0),
+    "L8 = L7 + prior squeeze": lambda f: L0(f) & (f["ext20"] <= .03) & (f["breadth"] >= .5) & (f["slope200"] > 0) & (f["sq10"] <= .3),
+    "D0 dip in uptrend (RS>=70, 200EMA rising, near EMA50, RSI 40-55)": DIP,
+    "D1 = D0 + RS>=80": lambda f: DIP(f) & (f["rs"] >= 80),
+    "D2 = D0 + breadth>=50%": lambda f: DIP(f) & (f["breadth"] >= .5),
+    "D3 = D1 + breadth>=50%": lambda f: DIP(f) & (f["rs"] >= 80) & (f["breadth"] >= .5),
 }
+STOP, TGT, MAXH = 0.05, 0.10, 20
 BUCKET_FEATURES = ["dist", "vol3", "rsi", "rs", "rs_chg", "bbw_pct", "slope200", "below120", "hi52", "mom20", "mom60", "ud", "atrp", "clv"]
+
+
+def payoff(i_arr, H, L, O, C):
+    """Stop -5% / target +10% / 20-bar time stop from next open; stop wins if both hit the same day."""
+    out = np.empty(len(i_arr))
+    for n, i in enumerate(i_arr):
+        e = O[i + 1]
+        lo, hi = L[i + 1:i + 1 + MAXH], H[i + 1:i + 1 + MAXH]
+        s, t = np.flatnonzero(lo <= e * (1 - STOP)), np.flatnonzero(hi >= e * (1 + TGT))
+        s0, t0 = (s[0] if len(s) else 99), (t[0] if len(t) else 99)
+        out[n] = -STOP if s0 <= t0 and s0 != 99 else TGT if t0 < s0 else C[min(i + MAXH, len(C) - 1)] / e - 1
+    return out
 
 
 def cooldown(sig: np.ndarray, k: int = 10) -> np.ndarray:
@@ -72,10 +80,12 @@ def fetch(symbols):
 def run(data) -> pd.DataFrame:
     closes = pd.DataFrame({s: d["Close"] for s, d in data.items()})
     rs, rs_chg = engine.rs_panel(closes)
+    breadth = (closes > closes.ewm(span=200, adjust=False).mean()).where(closes.notna()).mean(axis=1)
     rows, sample = [], []
     for k, (sym, d) in enumerate(data.items()):
         f = engine.features(d)
-        f["rs"], f["rs_chg"] = rs[sym].reindex(f.index), rs_chg[sym].reindex(f.index)
+        f["rs"], f["rs_chg"], f["breadth"] = rs[sym].reindex(f.index), rs_chg[sym].reindex(f.index), breadth.reindex(f.index)
+        H_, L_, O_, C_ = (d[k].to_numpy() for k in ("High", "Low", "Open", "Close"))
         entry = d["Open"].shift(-1)
         fw = {h: d["Close"].shift(-h) / entry - 1 for h in HOLD}
         mfe = d["High"].rolling(10).max().shift(-10) / entry - 1
@@ -90,17 +100,19 @@ def run(data) -> pd.DataFrame:
             if sig.any():
                 g = pd.DataFrame({"variant": name, "symbol": sym, "date": d.index[sig], "r5": fw[5][sig].to_numpy(),
                                   "r10": fw[10][sig].to_numpy(), "r20": fw[20][sig].to_numpy(),
-                                  "mfe": mfe[sig].to_numpy(), "mae": mae[sig].to_numpy()})
+                                  "mfe": mfe[sig].to_numpy(), "mae": mae[sig].to_numpy(),
+                                  "pay": payoff(np.flatnonzero(sig), H_, L_, O_, C_)})
                 rows.append(g)
     return pd.concat(rows, ignore_index=True), pd.concat(sample)
 
 
 def summarise(t: pd.DataFrame, label: str) -> list[str]:
-    lines = [f"\n### {label}\n", "| Variant | n | per wk | r10 | excess r10 | excess r20 | beats mkt (10d) | hit +8% | hit -5% |", "|---|---|---|---|---|---|---|---|---|"]
+    lines = [f"\n### {label}\n", "| Variant | n | per wk | r10 | excess r10 | excess r20 | beats mkt | hit +8% | hit -5% | payoff/trade (SL5 TP10 20d) | vs base |", "|---|---|---|---|---|---|---|---|---|---|---|"]
+    bp = t[t["variant"].str.startswith("BASELINE")]["pay"].mean()
     weeks = max((t["date"].max() - t["date"].min()).days / 7, 1)
     for name, g in t.groupby("variant", sort=False):
         lines.append(f"| {name} | {len(g)} | {len(g)/weeks:.1f} | {g.r10.mean()*100:+.1f}% | {g.x10.mean()*100:+.2f}% | {g.x20.mean()*100:+.2f}% | "
-                     f"{(g.x10>0).mean()*100:.0f}% | {(g.mfe>=.08).mean()*100:.0f}% | {(g.mae<=-.05).mean()*100:.0f}% |")
+                     f"{(g.x10>0).mean()*100:.0f}% | {(g.mfe>=.08).mean()*100:.0f}% | {(g.mae<=-.05).mean()*100:.0f}% | {g.pay.mean()*100:+.2f}% | {(g.pay.mean()-bp)*100:+.2f}pp |")
     return lines
 
 
