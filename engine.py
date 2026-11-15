@@ -39,6 +39,10 @@ def features(d: pd.DataFrame) -> pd.DataFrame:
     chg = c.diff()
     upv, dnv = v.where(chg > 0, 0).rolling(20).sum(), v.where(chg < 0, 0).rolling(20).sum()
     rsi = rsi_series(c)
+    e50 = c.ewm(span=50, adjust=False).mean()
+    stack = pd.concat([e21, e50, e200], axis=1)
+    top, bot = stack.max(axis=1), stack.min(axis=1)
+    clust = (top - bot) / e200                                  # how tangled the 21/50/200 EMAs are
     rng = (h - l).replace(0, np.nan)
     return pd.DataFrame({
         "close": c, "ema200": e200, "ema21": e21, "dist": c / e200 - 1,
@@ -50,7 +54,10 @@ def features(d: pd.DataFrame) -> pd.DataFrame:
         "bbw_pct": bbw.rolling(120).rank(pct=True), "ud": upv / dnv.replace(0, np.nan),
         "atrp": tr.ewm(alpha=1 / 14, adjust=False).mean() / c,
         "low10": l.rolling(10).min(), "high10": h.rolling(10).max(), "e21up": e21 > e21.shift(3),
-        "ema50": c.ewm(span=50, adjust=False).mean(), "hi52": c / c.rolling(252).max(),
+        "ema50": e50, "clust": clust, "clust_pre": clust.rolling(15, min_periods=5).min(),
+        "astack": _age((c <= top).to_numpy()), "a2150": _age((e21 < e50).to_numpy()),
+        "a50200": _age((e50 < e200).to_numpy()), "arsi50": _age((rsi < 50).to_numpy()),
+        "hi52": c / c.rolling(252).max(),
         "brk50": c > c.shift(1).rolling(50).max(), "brk20": c > c.shift(1).rolling(20).max(),
         "mom20": c / c.shift(20) - 1, "mom60": c / c.shift(60) - 1,
         "sq10": bbw.rolling(120).rank(pct=True).rolling(10).min(),
@@ -102,3 +109,33 @@ def watch(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
     p = {**WCH, **(p or {})}
     return ((f["hi52"] >= p["hi52"]) & (f["rs"] >= p["rs"]) & (f["bbw_pct"] <= p["sq"])
             & f["ext20"].between(p["ext_lo"], -0.0001) & (f["slope200"] > 0))
+
+
+# ---------------------------------------------------------------- the user's chart pattern (EMA-stack break near the 200 EMA)
+Z = dict(lo=-.03, hi=.08, clust=.04, age=3, xage=10, vol=1.5, rsi=(50, 72), slope=-.02, rs=0, breadth=0)
+CP = dict(lo=-.02, hi=.02, clust=.03, vol=1.2, rsi=(45, 62), slope=-.02, rs=0)
+
+
+def zone(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
+    """Price broke UP through the whole 21/50/200 EMA stack within `age` bars, near the 200 EMA, after the EMAs were tangled,
+    21 EMA crossed above the 50 within `xage` bars, volume surge, RSI strong and rising."""
+    p = {**Z, **(p or {})}
+    s = ((f["dist"].between(p["lo"], p["hi"])) & (f["clust_pre"] <= p["clust"]) & (f["astack"] >= 0) & (f["astack"] <= p["age"])
+         & (f["a2150"] >= 0) & (f["a2150"] <= p["xage"]) & (f["vol3"] >= p["vol"]) & f["rsi"].between(*p["rsi"])
+         & (f["rsi"] > f["rsi5"]) & (f["slope200"] >= p["slope"]))
+    if p.get("rs"):
+        s &= f["rs"] >= p["rs"]
+    if p.get("breadth"):
+        s &= f["breadth"] >= p["breadth"]
+    return s
+
+
+def precross(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
+    """One step earlier: EMAs tangled right at the 200 EMA, price above the 21 EMA, 21 EMA turning up through the 50."""
+    p = {**CP, **(p or {})}
+    s = (f["dist"].between(p["lo"], p["hi"]) & (f["clust"] <= p["clust"]) & (f["close"] > f["ema21"]) & f["e21up"]
+         & (f["ema21"] >= f["ema50"] * 0.99) & (f["vol3"] >= p["vol"]) & f["rsi"].between(*p["rsi"]) & (f["rsi"] > f["rsi5"])
+         & (f["slope200"] >= p["slope"]))
+    if p.get("rs"):
+        s &= f["rs"] >= p["rs"]
+    return s

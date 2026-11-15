@@ -11,29 +11,37 @@ MIN_PRICE = float(os.getenv("BT_MIN_PRICE", 20))
 PERIOD = os.getenv("BT_PERIOD", "5y")
 HOLD = (5, 10, 20)
 
-L0 = lambda f: (f["hi52"] >= .95) & (f["rs"] >= 80) & (f["vol3"] >= 1.5) & f["brk20"]
-DIP = lambda f: (f["rs"] >= 70) & (f["slope200"] > 0) & ((f["close"] / f["ema50"] - 1).abs() <= .03) & f["rsi"].between(40, 55)
-SQ = lambda f: L0(f) & (f["sq10"] <= .3)
-W0 = lambda f: (f["hi52"] >= .92) & (f["rs"] >= 80) & (f["bbw_pct"] <= .3) & f["ext20"].between(-.03, -0.0001) & (f["slope200"] > 0)
+Zv = lambda **kw: (lambda f: engine.zone(f, kw))
+Cv = lambda **kw: (lambda f: engine.precross(f, kw))
 VARIANTS = {
-    "REF: TRIGGER (200EMA reclaim)": lambda f: engine.trigger(f),
-    "REF: OLD strict rule": lambda f: engine.old_strict(f),
-    "L2 leader breakout after squeeze": SQ,
-    "L9 = L2 + early (<=3% above prior 20d high)": lambda f: SQ(f) & (f["ext20"] <= .03),
-    "L9b = L9 + RS>=90": lambda f: SQ(f) & (f["ext20"] <= .03) & (f["rs"] >= 90),
-    "L9c = L9 + 200EMA rising": lambda f: SQ(f) & (f["ext20"] <= .03) & (f["slope200"] > 0),
-    "L9d = L9, vol>=2x": lambda f: L0(f) & (f["sq10"] <= .3) & (f["ext20"] <= .03) & (f["vol3"] >= 2),
-    "L9e = L9, looser (RS>=70, >=90% of 52w high)": lambda f: (f["hi52"] >= .90) & (f["rs"] >= 70) & (f["vol3"] >= 1.5) & f["brk20"] & (f["sq10"] <= .3) & (f["ext20"] <= .03),
-    "L9f = L9, tighter squeeze (<=15%)": lambda f: L0(f) & (f["sq10"] <= .15) & (f["ext20"] <= .03),
-    "PROD breakout (engine.breakout)": lambda f: engine.breakout(f),
-    "PROD watch (engine.watch)": lambda f: engine.watch(f),
-    "W0 pre-breakout watch: tight, within 3% below 20d high, RS>=80, >=92% of 52w high": W0,
-    "W1 = W0 + accumulation (up/down vol>=1.2)": lambda f: W0(f) & (f["ud"] >= 1.2),
-    "W2 = W0 + RS>=90": lambda f: W0(f) & (f["rs"] >= 90),
-    "W3 = W0 + within 1.5% of the high": lambda f: (f["hi52"] >= .92) & (f["rs"] >= 80) & (f["bbw_pct"] <= .3) & f["ext20"].between(-.015, -0.0001) & (f["slope200"] > 0),
+    "REF: old TRIGGER (price reclaims 200EMA)": lambda f: engine.trigger(f),
+    "REF: leader breakout (current prod)": lambda f: engine.breakout(f),
+    "Z0 EMA-stack break (default)": Zv(),
+    "Z1 no tangle rule": Zv(clust=1.0),
+    "Z2 no 21>50 cross rule": Zv(xage=9999),
+    "Z3 no volume rule": Zv(vol=0),
+    "Z4 volume >= 2.5x": Zv(vol=2.5),
+    "Z5 tangle <= 2.5%": Zv(clust=.025),
+    "Z6 tangle <= 6%": Zv(clust=.06),
+    "Z7 nearer: dist -2%..+5%": Zv(lo=-.02, hi=.05),
+    "Z8 wider: dist -3%..+12%": Zv(hi=.12),
+    "Z9 first day only (age<=1)": Zv(age=1),
+    "Z10 age<=5": Zv(age=5),
+    "Z11 200EMA flat/rising (slope>=0)": Zv(slope=0.0),
+    "Z12 + RS>=50": Zv(rs=50),
+    "Z13 + RS>=70": Zv(rs=70),
+    "Z14 + market breadth>=50%": Zv(breadth=.5),
+    "Z15 RSI 55-70": Zv(rsi=(55, 70)),
+    "Z16 RSI 50-100 (no cap)": Zv(rsi=(50, 100)),
+    "Z17 slope>=0 + RS>=50 + vol>=2x": Zv(slope=0.0, rs=50, vol=2.0),
+    "C0 pre-cross coil at the 200EMA": Cv(),
+    "C1 coil + vol>=1.5x": Cv(vol=1.5),
+    "C2 coil + slope>=0": Cv(slope=0.0),
+    "C3 coil + RS>=50": Cv(rs=50),
+    "C4 coil tighter (+-1%, tangle<=2%)": Cv(lo=-.01, hi=.01, clust=.02),
 }
 STOP, TGT, MAXH = 0.05, 0.10, 20
-BUCKET_FEATURES = ["dist", "vol3", "rsi", "rs", "rs_chg", "bbw_pct", "slope200", "below120", "hi52", "mom20", "mom60", "ud", "atrp", "clv"]
+BUCKET_FEATURES = ["clust_pre", "astack", "dist", "vol3", "rsi", "rs", "rs_chg", "bbw_pct", "slope200", "below120", "hi52", "mom20", "mom60", "ud", "atrp", "clv"]
 
 
 def payoff(i_arr, H, L, O, C):
