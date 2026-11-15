@@ -25,6 +25,8 @@ VARIANTS = {
     "L9d = L9, vol>=2x": lambda f: L0(f) & (f["sq10"] <= .3) & (f["ext20"] <= .03) & (f["vol3"] >= 2),
     "L9e = L9, looser (RS>=70, >=90% of 52w high)": lambda f: (f["hi52"] >= .90) & (f["rs"] >= 70) & (f["vol3"] >= 1.5) & f["brk20"] & (f["sq10"] <= .3) & (f["ext20"] <= .03),
     "L9f = L9, tighter squeeze (<=15%)": lambda f: L0(f) & (f["sq10"] <= .15) & (f["ext20"] <= .03),
+    "PROD breakout (engine.breakout)": lambda f: engine.breakout(f),
+    "PROD watch (engine.watch)": lambda f: engine.watch(f),
     "W0 pre-breakout watch: tight, within 3% below 20d high, RS>=80, >=92% of 52w high": W0,
     "W1 = W0 + accumulation (up/down vol>=1.2)": lambda f: W0(f) & (f["ud"] >= 1.2),
     "W2 = W0 + RS>=90": lambda f: W0(f) & (f["rs"] >= 90),

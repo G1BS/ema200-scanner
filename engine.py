@@ -83,3 +83,22 @@ def rs_panel(closes: pd.DataFrame):
     raw = sum(w * (closes / closes.shift(n) - 1) for n, w in ((63, .4), (126, .2), (189, .2), (252, .2)))
     rs = raw.rank(axis=1, pct=True) * 98 + 1
     return rs, rs - rs.shift(20)
+
+
+# ---------------------------------------------------------------- production rules (validated in backtest.py)
+BRK = dict(hi52=.95, rs=80, vol=1.5, sq=.15, ext=.03)
+WCH = dict(hi52=.92, rs=80, sq=.30, ext_lo=-.015)
+
+
+def breakout(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
+    """Leader (RS>=80, within 5% of 52w high) breaking a 20-day high on volume out of a tight squeeze, <=3% above that high."""
+    p = {**BRK, **(p or {})}
+    return ((f["hi52"] >= p["hi52"]) & (f["rs"] >= p["rs"]) & (f["vol3"] >= p["vol"]) & f["brk20"]
+            & (f["sq10"] <= p["sq"]) & (f["ext20"] <= p["ext"]) & (f["slope200"] > 0))
+
+
+def watch(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
+    """Same leader, still coiled just under its 20-day high (within 1.5%): the pre-breakout watch list."""
+    p = {**WCH, **(p or {})}
+    return ((f["hi52"] >= p["hi52"]) & (f["rs"] >= p["rs"]) & (f["bbw_pct"] <= p["sq"])
+            & f["ext20"].between(p["ext_lo"], -0.0001) & (f["slope200"] > 0))

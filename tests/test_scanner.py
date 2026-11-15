@@ -2,120 +2,112 @@ import re, sys, unittest, tempfile, pathlib
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import numpy as np, pandas as pd
-import scanner, dashboard
+import engine, scanner, dashboard
+
+N = 420
+IDX = pd.bdate_range(end="2026-11-12", periods=N)
 
 
-def mk(prices, vol=1e6, end="2026-11-12"):
-    idx = pd.bdate_range(end=end, periods=len(prices))
-    return pd.DataFrame({"Close": prices, "Volume": vol}, index=idx)
+def ohlcv(close, vol=3e5):
+    c = np.asarray(close, float)
+    v = np.full(len(c), vol) if np.isscalar(vol) else np.asarray(vol, float)
+    return pd.DataFrame({"Open": c, "High": c * 1.004, "Low": c * 0.996, "Close": c, "Volume": v}, index=IDX[-len(c):])
 
 
-def rally(n=45, top=86, noise=2.0, seed=5, cut=0, spike=(14, 8)):
-    """Long downtrend then a rally with a volume burst: the CUPID-style setup."""
+def leader(kind="breakout", jump=0.02, vol_mult=3.0, scale=1.0, vol=3e5, seed=1):
+    """Strong uptrend -> 25 tight bars near the high -> breakout bar (or still-coiled bar for 'watch')."""
     rng = np.random.default_rng(seed)
-    px = np.concatenate([np.linspace(120, 60, 270) + rng.normal(0, .8, 270), np.linspace(60, top, n) + rng.normal(0, noise, n)])
-    px = px[:len(px) - cut] if cut else px
-    d = mk(px)
-    if spike:
-        d.iloc[-spike[0]:-spike[1], d.columns.get_loc("Volume")] = 6e6
-    return d
+    trend = 50 * np.exp(np.linspace(0, 1.0, N - 26)) * (1 + rng.normal(0, .004, N - 26))
+    peak = trend.max()
+    squeeze = peak * (0.985 + rng.normal(0, .0012, 25))
+    last = squeeze.max() * (1 + jump) if kind == "breakout" else squeeze.max() * 0.992
+    c = np.concatenate([trend, squeeze, [last]]) * scale
+    v = np.full(N, vol); 
+    if kind == "breakout":
+        v[-1] = vol * vol_mult
+    return ohlcv(c, v)
 
 
-def info(sym):
-    return {"S1": {"sector": "IT", "eg": .2, "de": 10}, "S2": {"sector": "IT", "eg": .1, "de": 50},
-            "S3": {"sector": "IT", "eg": .1, "de": 500}, "S4": {"sector": "Bank", "eg": .1, "de": 900},
-            "S5": {"sector": "Pharma", "eg": None, "de": None}}.get(sym, {})
+def universe(n_noise=80, **extra):
+    rng = np.random.default_rng(7)
+    data = {f"N{i}": ohlcv(100 * np.exp(np.cumsum(rng.normal(0, .015, N))), 2e5) for i in range(n_noise)}
+    data.update(extra)
+    return data
 
 
 class T(unittest.TestCase):
-    def test_band_and_filters(self):
-        flat = np.full(300, 100.0)
-        data = {"NEAR": mk(np.append(flat[:-1], 103.0)), "FAR": mk(np.append(flat[:-1], 112.0)),
-                "SHORT": mk(np.full(100, 100.0)), "PENNY": mk(np.full(300, 5.0)), "STALE": mk(flat, end="2026-10-01")}
-        res = scanner.evaluate(data)
-        self.assertEqual(res["symbol"].tolist(), ["NEAR"])
+    def test_signals_breakout_and_watch(self):
+        data = universe(LEAD=leader(), WATCH=leader("watch", seed=2))
+        bk, wt, stats = scanner.scan(data)
+        self.assertIn("LEAD", bk["symbol"].tolist()); self.assertNotIn("LEAD", wt["symbol"].tolist())
+        self.assertIn("WATCH", wt["symbol"].tolist()); self.assertNotIn("WATCH", bk["symbol"].tolist())
+        self.assertLessEqual(len(bk) + len(wt), 6)                 # random walks are not flagged en masse
+        self.assertTrue(0 <= stats["breadth"] <= 1 and stats["scanned"] >= 70)
 
-    def test_indicators(self):
-        up, dn = pd.Series(np.linspace(100, 130, 100)), pd.Series(np.linspace(130, 100, 100))
-        self.assertGreater(scanner.rsi(up), 90); self.assertLess(scanner.rsi(dn), 10)
-        self.assertEqual(scanner.rsi(pd.Series(np.full(50, 100.0))), 50.0)
-        self.assertTrue(scanner.macd_bull(pd.Series(np.append(np.linspace(100, 90, 60), np.linspace(90, 93, 4)))))
-        self.assertFalse(scanner.macd_bull(dn))
+    def test_levels(self):
+        data = universe(LEAD=leader(), WATCH=leader("watch", seed=2))
+        bk, wt, _ = scanner.scan(data)
+        b, w = bk.set_index("symbol").loc["LEAD"], wt.set_index("symbol").loc["WATCH"]
+        self.assertLess(b.stop, b.close); self.assertGreaterEqual(b.risk, 1.0); self.assertLessEqual(b.risk, scanner.MAX_RISK * 100 + 0.1); self.assertGreater(b.risk, 0)
+        self.assertGreater(w.trig, w.close); self.assertGreater(w.gap, 0); self.assertLessEqual(w.gap, 1.6)
+        self.assertGreaterEqual(b.rs, 80); self.assertGreater(b.vol3, 1.5); self.assertLessEqual(b.ext20, 3.0)
 
-    def test_all_four_criteria_pass(self):
-        r = scanner.evaluate({"G": rally()}).iloc[0]
-        self.assertTrue(r.breakout and r.ema_cross and r.vol_ok and r.rsi_strong)
-        self.assertLessEqual(r.pct_from_ema, scanner.MAX_EXT * 100)
-        self.assertGreater(r.e_days, 0)
+    def test_rejections(self):
+        data = universe(GAP=leader(jump=0.06), LOWVOL=leader(vol=500), CHEAP=leader(scale=0.05, vol=3e6),
+                        NOVOLX=leader(vol_mult=1.0), SHORT=leader().tail(100))
+        bk, wt, _ = scanner.scan(data)
+        got = set(bk["symbol"]) | set(wt["symbol"])
+        self.assertTrue(got.isdisjoint({"GAP", "LOWVOL", "CHEAP", "NOVOLX", "SHORT"}), got)   # gap-up, illiquid, penny, no volume, short history
 
-    def test_extended_stock_is_rejected(self):
-        # vertical +18% run (the failure seen in production): no longer a candidate
-        rng = np.random.default_rng(3)
-        px = np.concatenate([np.linspace(120, 60, 260) + rng.normal(0, .8, 260), np.linspace(60, 95, 30) + rng.normal(0, .8, 30)])
-        self.assertTrue(scanner.evaluate({"X": mk(px)}).empty)
+    def test_downtrend_stock_not_flagged(self):
+        down = ohlcv(np.linspace(200, 60, N))
+        bk, wt, _ = scanner.scan(universe(DOWN=down))
+        self.assertTrue({"DOWN"}.isdisjoint(set(bk["symbol"]) | set(wt["symbol"])))
 
-    def test_missing_criteria(self):
-        res = scanner.evaluate({"NOVOL": rally(spike=None), "DOWN": mk(np.linspace(120, 60, 290))}).set_index("symbol")
-        self.assertFalse(res.loc["NOVOL", "vol_ok"]); self.assertNotIn("DOWN", res.index)
-        hot = scanner.evaluate({"HOT": rally(noise=.3, top=88)})          # smooth run -> RSI overheated
-        if len(hot):
-            self.assertFalse(hot.iloc[0].rsi_strong and hot.iloc[0].rsi > scanner.RSI_MAX)
+    def test_enrich(self):
+        scanner.fetch_info = lambda s: {"A": {"sector": "IT", "eg": .2, "de": 30}, "B": {"sector": "IT", "eg": .2, "de": 400},
+                                        "C": {"sector": "Financial Services", "eg": .1, "de": 900}, "D": {}}[s]
+        df = scanner.enrich(pd.DataFrame({"symbol": list("ABCD")})).set_index("symbol")
+        self.assertTrue(df.loc["A", "fund_ok"]); self.assertFalse(df.loc["B", "fund_ok"])
+        self.assertTrue(df.loc["C", "fund_ok"]); self.assertIsNone(df.loc["D", "fund_ok"])
+        self.assertTrue(scanner.enrich(pd.DataFrame()).empty)
 
-    def test_early_tier(self):
-        scanner.fetch_info = lambda s: {}
-        res = scanner.enrich(scanner.evaluate({"EARLY": rally(cut=7), "GOOD": rally()})).set_index("symbol")
-        self.assertTrue(res.loc["EARLY", "early"] and not res.loc["EARLY", "ema_cross"])
-        self.assertFalse(res.loc["GOOD", "early"])
-        r = res.reset_index()
-        self.assertEqual(scanner.early_list(r), ["EARLY"]); self.assertEqual(scanner.shortlist(r), ["GOOD"])
-
-    def test_enrich_and_message(self):
-        px = np.concatenate([np.full(250, 100.0), np.full(40, 96.0), [97, 99, 100, 100.5, 101, 101.5]])
-        flat = np.full(300, 100.0)
-        data = {"S1": mk(px), "S2": mk(np.append(flat[:-1], 101.0)), "S3": mk(np.append(flat[:-1], 101.5)),
-                "S4": mk(np.append(flat[:-1], 99.0)), "S5": mk(np.append(flat[:-1], 100.5)),
-                "S6": mk(np.append(flat[:-1], 100.2)), "S7": mk(np.append(flat[:-1], 100.3))}
-        res = scanner.evaluate(data, {f"S{i}": "Nifty 50" for i in range(1, 7)})
-        scanner.fetch_info = info
-        res = scanner.enrich(res).set_index("symbol")
-        self.assertTrue(res.loc["S1", "fund_ok"]); self.assertFalse(res.loc["S3", "fund_ok"]); self.assertIsNone(res.loc["S5", "fund_ok"])
-        self.assertTrue(res.loc["S1", "sector_hot"]); self.assertTrue(res["score"].is_monotonic_decreasing)
-        msg = scanner.build_message(res.reset_index(), "2026-11-12", [])
-        self.assertNotIn("<", re.sub(r"</?(b|pre)>", "", msg))
-        self.assertIn("Hot sectors: IT", msg)
-
-    def test_shortlist_diff_and_state(self):
-        res = pd.DataFrame({"symbol": ["A", "B", "M&M", "C"], "score": [4, 4, 4, 3], "rs": [90, 80, 75, 99]})
-        picks = scanner.shortlist(res)
-        self.assertEqual(picks, ["A", "B", "M&M"])
-        self.assertEqual(scanner.shortlist(res.assign(score=3)), [])
+    def test_state_and_alert(self):
         scanner.STATE = pathlib.Path(tempfile.mkdtemp()) / "s" / "shortlist.json"
-        self.assertIsNone(scanner.load_baseline("2026-11-12", ["A", "X"]))
-        self.assertEqual(scanner.load_baseline("2026-11-13", picks), ["A", "X"])
-        self.assertEqual(scanner.load_baseline("2026-11-13", picks), ["A", "X"])      # same-day rerun keeps baseline
-        msg = scanner.shortlist_message(picks, ["A", "X"], ["EARLY1", "B"])
-        for part in ("New (2)", "Still on (1)", "Dropped (1): X", "Early · 2", "NSE:B,NSE:M_M,NSE:EARLY1", "symbol=NSE%3AM_M"):
+        self.assertEqual(scanner.load_baseline("2026-11-12", {"bk": ["A", "X"], "wt": ["W"]}), {"bk": None, "wt": None})
+        self.assertEqual(scanner.load_baseline("2026-11-13", {"bk": ["A", "M&M"], "wt": ["W2"]}), {"bk": ["A", "X"], "wt": ["W"]})
+        base = scanner.load_baseline("2026-11-13", {"bk": ["A", "M&M"], "wt": ["W2"]})      # same-day rerun keeps baseline
+        self.assertEqual(base["bk"], ["A", "X"])
+        bk = pd.DataFrame({"symbol": ["A", "M&M"], "close": [100., 200.], "stop": [95., 190.], "risk": [5., 5.], "vol3": [2.5, 3.0]})
+        wt = pd.DataFrame({"symbol": ["W2"], "trig": [50.], "gap": [1.1], "stop": [47.], "risk": [6.]})
+        msg = scanner.build_alert(bk, wt, base)
+        for part in ("Breakouts · 2", "Watch · 1", "Dropped: X", "Dropped: W", "NSE:M_M,NSE:W2", "symbol=NSE%3AM_M", "buy above 50"):
             self.assertIn(part, msg)
-        self.assertNotIn("<", re.sub(r"</?(b|a|code)( [^>]*)?>", "", msg))
-        self.assertIn("first run", scanner.shortlist_message(picks, None))
-        self.assertIn("none", scanner.shortlist_message([], ["A"]).split("\n")[1])
+        self.assertEqual(msg.count("🆕"), 2); self.assertEqual(msg.count("✅"), 1)           # A still on; M&M, W2 new
+        self.assertNotIn("<", re.sub(r"</?(b|a|i|code)( [^>]*)?>", "", msg))
+        self.assertLess(len(msg), 4000)
+        empty = scanner.build_alert(pd.DataFrame(), pd.DataFrame(), {"bk": None, "wt": None})
+        self.assertIn("none today", empty)
 
     def test_render_png(self):
-        rng = np.random.default_rng(1)
-        data = {f"S{i}": mk(100 * np.exp(np.cumsum(rng.normal(0, .01, 300)))) for i in range(1, 30)}
+        data = universe(LEAD=leader(), WATCH=leader("watch", seed=2))
+        bk, wt, stats = scanner.scan(data)
         scanner.fetch_info = lambda s: {"sector": "IT", "eg": .1, "de": 10}
-        res = scanner.enrich(scanner.evaluate(data, {f"S{i}": "Nifty 50" for i in range(1, 15)}))
-        order = [n for n, _ in scanner.SEGMENTS] + [scanner.OTHER]
-        show = res.head(6)
-        stats = {"breadth": .5, "nifty": None, "cand": len(res), "setups": 6, "early": 2}
-        png = dashboard.render_all(show, scanner.spark(data, show["symbol"]), stats, "2026-11-12", order)
+        bk, wt = scanner.enrich(bk), scanner.enrich(wt)
+        stats["nifty"] = 0.03
+        png = dashboard.render_all(bk, wt, scanner.spark(data, list(bk["symbol"]) + list(wt["symbol"])), stats)
         self.assertTrue(len(png) == 1 and png[0][:4] == b"\x89PNG")
-        self.assertEqual(dashboard.render_all(res.head(0), {}, stats, "2026-11-12", order)[0][:4], b"\x89PNG")
-        self.assertTrue(res["rs"].between(1, 99).all())
+        self.assertEqual(dashboard.render_all(pd.DataFrame(), pd.DataFrame(), {}, {"n_bk": 0, "n_wt": 0})[0][:4], b"\x89PNG")
 
     def test_empty(self):
-        self.assertTrue(scanner.evaluate({}).empty)
-        self.assertEqual(scanner.shortlist(pd.DataFrame()), []); self.assertEqual(scanner.early_list(pd.DataFrame()), [])
+        bk, wt, st = scanner.scan({})
+        self.assertTrue(bk.empty and wt.empty and st == {} and "symbol" in bk.columns)
+
+    def test_engine_age_and_rs(self):
+        self.assertEqual(engine._age(np.array([False, True, False, False])).tolist(), [9999, -1, 0, 1])
+        closes = pd.DataFrame({"a": np.linspace(50, 100, N), "b": np.linspace(100, 50, N)}, index=IDX)
+        rs, _ = engine.rs_panel(closes)
+        self.assertGreater(rs["a"].iloc[-1], rs["b"].iloc[-1])
 
 
 if __name__ == "__main__":
