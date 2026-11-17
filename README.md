@@ -8,3 +8,6 @@ RSI 50-72 and rising, 200 EMA flat or rising (slope >= -0.5% per 20 bars). Stop:
 Validated with `backtest.py` (manual workflow `backtest`): 5y, ~1,900 NSE stocks, excess vs the average stock:
 +0.4pp over 10 days, +0.7pp over 20, in-sample and out-of-sample. `check.py` replays the rule on named stocks.
 Setup: secrets TELEGRAM_TOKEN / TELEGRAM_CHAT_ID, run workflow `ema200-scan`. Schedule: Mon-Fri 17:00 IST.
+
+**On-demand scan:** message the bot `/scan` (also `/status`, `/help`). A lightweight listener checks Telegram every 15 min
+(Mon-Fri 08:30-22:00 IST, sized for a private repo's 2,000 free Actions minutes), so expect a reply within ~15 min.

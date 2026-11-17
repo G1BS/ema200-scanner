@@ -1,0 +1,25 @@
+name: listen
+on:
+  schedule:
+    - cron: "*/15 3-16 * * 1-5"   # every 15 min, 08:30-22:00 IST, Mon-Fri (fits the 2,000 free minutes of a private repo)
+  workflow_dispatch:
+permissions:
+  actions: write
+  contents: read
+concurrency:
+  group: listen
+  cancel-in-progress: false
+jobs:
+  poll:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: listen.py
+          sparse-checkout-cone-mode: false
+      - run: python3 listen.py
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
