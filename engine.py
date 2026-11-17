@@ -44,6 +44,17 @@ def features(d: pd.DataFrame) -> pd.DataFrame:
     top, bot = stack.max(axis=1), stack.min(axis=1)
     clust = (top - bot) / e200                                  # how tangled the 21/50/200 EMAs are
     rng = (h - l).replace(0, np.nan)
+    o = d["Open"]
+    e100 = c.ewm(span=100, adjust=False).mean()
+    m = c.ewm(span=12, adjust=False).mean() - c.ewm(span=26, adjust=False).mean()
+    sig = m.ewm(span=9, adjust=False).mean()
+    up_, dn_ = h.diff(), -l.diff()
+    pdm, mdm = up_.where((up_ > dn_) & (up_ > 0), 0.0), dn_.where((dn_ > up_) & (dn_ > 0), 0.0)
+    atr14 = tr.ewm(alpha=1 / 14, adjust=False).mean()
+    pdi, mdi = 100 * pdm.ewm(alpha=1 / 14, adjust=False).mean() / atr14, 100 * mdm.ewm(alpha=1 / 14, adjust=False).mean() / atr14
+    adx = (100 * (pdi - mdi).abs() / (pdi + mdi).replace(0, np.nan)).ewm(alpha=1 / 14, adjust=False).mean()
+    tp = (h + l + c) / 3
+    vw = lambda n: (tp * v).rolling(n).sum() / v.rolling(n).sum().replace(0, np.nan)
     return pd.DataFrame({
         "close": c, "ema200": e200, "ema21": e21, "dist": c / e200 - 1,
         "age": _age((c < e200).to_numpy()), "eage": _age((e21 < e200).to_numpy()),
@@ -58,6 +69,13 @@ def features(d: pd.DataFrame) -> pd.DataFrame:
         "astack": _age((c <= top).to_numpy()), "a2150": _age((e21 < e50).to_numpy()),
         "a50200": _age((e50 < e200).to_numpy()), "arsi50": _age((rsi < 50).to_numpy()),
         "min20dist": (c / e200 - 1).rolling(20, min_periods=5).min(),
+        "ema100": e100, "sl21": e21 / e21.shift(5) - 1, "sl50": e50 / e50.shift(10) - 1,
+        "macd_up": (m > sig) & (m - sig > (m - sig).shift(1)), "mx_age": _age((m < sig).to_numpy()),
+        "adx": adx, "adx_up": adx > adx.shift(3), "pdi": pdi, "mdi": mdi, "vw20": vw(20), "vw50": vw(50),
+        "res40": h.shift(3).rolling(40).max(), "gap": o / c.shift(1) - 1, "upwick": ((h - np.maximum(o, c)) / rng).fillna(0),
+        "ext21": c / e21 - 1, "bullc": c > o, "rvol5": volx.rolling(5, min_periods=1).mean(),
+        "max40dist": (c / e200 - 1).rolling(40, min_periods=10).max(), "lowdist5": l.rolling(5).min() / e200 - 1,
+        "whips": (c > e200).astype(int).diff().abs().rolling(60).sum(),
         "hi52": c / c.rolling(252).max(),
         "brk50": c > c.shift(1).rolling(50).max(), "brk20": c > c.shift(1).rolling(20).max(),
         "mom20": c / c.shift(20) - 1, "mom60": c / c.shift(60) - 1,
@@ -157,3 +175,87 @@ def vreclaim(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
     p = {**dict(age=3, hi=.08, depth=-.12, vol=3.0, rsi=55), **(p or {})}
     return ((f["age"] >= 0) & (f["age"] <= p["age"]) & (f["dist"] <= p["hi"]) & (f["min20dist"] <= p["depth"])
             & (f["vol10"] >= p["vol"]) & (f["rsi"] >= p["rsi"]))
+
+
+
+# ================================================================ multi-setup framework (200 EMA focus)
+GUARD = dict(clv=.6, wick=.35, gap=.04, ext=.10, whips=2)
+
+
+def sector_panel(closes: pd.DataFrame, ind: dict) -> pd.DataFrame:
+    """Equal-weight 63-day return per industry, ranked 1-99 across industries each day (dates x industries)."""
+    r = closes.pct_change(63)
+    cols = [c for c in closes.columns if ind.get(c)]
+    g = r[cols].T.groupby([ind[c] for c in cols]).agg(["mean", "count"]) if False else None
+    by = r[cols].T.groupby([ind[c] for c in cols])
+    mean, cnt = by.mean().T, by.count().T
+    mean = mean.where(cnt >= 5)
+    return mean.rank(axis=1, pct=True) * 98 + 1
+
+
+def add_ctx(f: pd.DataFrame, nifty=None, sec=None) -> pd.DataFrame:
+    """Benchmark + sector context. nifty: Series of index closes; sec: Series (this stock's sector percentile by date)."""
+    if nifty is not None:
+        n = nifty.reindex(f.index).ffill()
+        rl = f["close"] / n
+        f["bm63"] = f["close"] / f["close"].shift(63) - n / n.shift(63)
+        f["rsl_up"] = (rl > rl.rolling(50).mean()) & (rl > rl.shift(20))
+    else:
+        f["bm63"], f["rsl_up"] = np.nan, False
+    f["sec_rs"] = sec.reindex(f.index) if sec is not None else np.nan
+    return f
+
+
+def guards(f):
+    """Anti-false-breakout: strong close, small upper wick, no exhaustion gap, not stretched, not whipsawing around the 200 EMA."""
+    return ((f["clv"] >= GUARD["clv"]) & (f["upwick"] <= GUARD["wick"]) & (f["gap"] <= GUARD["gap"])
+            & (f["ext21"] <= GUARD["ext"]) & (f["close"] > f["ema21"]) & (f["whips"] <= GUARD["whips"]))
+
+
+def s1_cross(f, guard=True):      # 1. fresh cross above the 200 EMA with volume (validated zone rule, RSI cap 80)
+    s = zone(f, {**ZP, "rsi": (50, 80)})
+    return s & guards(f) if guard else s
+
+
+def s1_falling(f, guard=True):    # 1b. same but the 200 EMA is still falling (ITC / HDFCLIFE type)
+    s = zone(f, {**ZP, "rsi": (50, 80), "slope": -.08}) & (f["slope200"] < ZP["slope"])
+    return s & guards(f) if guard else s
+
+
+def s2_approach(f):               # 2. 0-3% under the 200 EMA, momentum improving
+    return (f["dist"].between(-.03, -.003) & (f["close"] > f["ema21"]) & (f["sl21"] > 0) & (f["ema21"] >= f["ema50"] * .99)
+            & f["rsi"].between(45, 65) & (f["rsi"] > f["rsi5"]) & (f["macd_up"] | (f["mx_age"].between(0, 5)))
+            & (f["ud"] >= 1.1) & (f["slope200"] >= -.01) & f["adx_up"])
+
+
+def s3_retest(f):                 # 3. was well above the 200 EMA, pulled back to it, bounced
+    return ((f["max40dist"] >= .06) & f["lowdist5"].between(-.03, .015) & f["dist"].between(0, .06) & (f["slope200"] > 0)
+            & f["bullc"] & (f["clv"] >= .6) & (f["rsi"] > f["rsi"].shift(2)) & (f["vol3"] >= 1.0) & (f["whips"] <= GUARD["whips"]))
+
+
+def s4_breakout(f):               # 4a. trend continuation: leader breakout from a squeeze
+    return breakout(f)
+
+
+def s4_pullback(f):               # 4b. trend continuation: dip to the 50 EMA in an uptrend
+    return ((f["rs"] >= 80) & (f["slope200"] > 0) & ((f["close"] / f["ema50"] - 1).abs() <= .03) & f["rsi"].between(40, 55))
+
+
+SETUPS = {"1 Fresh cross": s1_cross, "1b Falling-200 reclaim": s1_falling, "2 Approaching": s2_approach,
+          "3 Retest bounce": s3_retest, "4a Breakout continuation": s4_breakout, "4b Pullback continuation": s4_pullback}
+
+
+def quality(f: pd.DataFrame) -> pd.Series:
+    """0-100 setup quality: EMA structure 20, volume 15, momentum 20, relative strength 15, price action 15, risk/space 15."""
+    b = lambda x: x.fillna(False).astype(float)
+    ema = 5 * b(f["sl21"] > 0) + 5 * b(f["sl50"] > 0) + 4 * b(f["slope200"] >= -.005) + 2 * b(f["slope200"] > 0) + 2 * b(f["ema21"] > f["ema50"]) + 2 * b(f["close"] > f["ema100"])
+    vol = 8 * (f["vol3"].fillna(0) / 3).clip(upper=1) + 4 * b(f["ud"] >= 1.2) + 3 * b(f["rvol5"] >= 1.2)
+    mom = (6 * b(f["rsi"].between(55, 75)) + 3 * b(f["rsi"].between(50, 55) | f["rsi"].between(75, 80)) + 5 * b(f["macd_up"] | f["mx_age"].between(0, 5))
+           + 5 * b((f["adx"] >= 20) & (f["pdi"] > f["mdi"])) + 2 * b(f["adx_up"] & (f["adx"] >= 15)))
+    rs = (6 * (f["rs"].fillna(0) / 80).clip(upper=1) + 4 * b(f["bm63"] > 0) + 2 * b(f["rsl_up"])
+          + np.where(f["sec_rs"].isna(), 1.5, 3 * (f["sec_rs"].fillna(0) >= 60)))
+    pa = 5 * b(f["bbw_pct"] <= .3) + 4 * b(f["clv"] >= .6) + 3 * b(f["close"] > f["vw20"]) + 3 * b(f["close"] > f["vw50"])
+    risk = 1 - np.minimum(f["low10"] * .995, f["close"] * (1 - 2 * f["atrp"])) / f["close"]
+    space = ((f["res40"] / f["close"] - 1) >= 2 * risk) | (f["close"] > f["res40"])
+    rk = 8 * b(risk <= .05) + 5 * b((risk > .05) & (risk <= .08)) + 7 * b(space)
+    return (ema + vol.clip(upper=15) + mom.clip(upper=20) + rs.clip(upper=15) + pa + rk).round(1)

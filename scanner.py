@@ -24,6 +24,7 @@ SEGMENTS = [("Nifty 50", "ind_nifty50list.csv"), ("Next 50", "ind_niftynext50lis
             ("Midcap 150", "ind_niftymidcap150list.csv"), ("Smallcap 250", "ind_niftysmallcap250list.csv"),
             ("Microcap 250", "ind_niftymicrocap250_list.csv")]
 OTHER = "Others"
+INDUSTRY: dict = {}      # symbol -> NSE industry (from the index constituent files)
 COLS = ["symbol", "segment", "close", "dist", "age", "x2150", "vol", "rsi", "rs", "tangle", "slope", "stop", "risk"]
 MAX_DE = float(os.getenv("MAX_DE", 100))                   # yfinance debtToEquity is in % (100 = 1.0x)
 NOTE_BT = ("Backtest (5y, ~1,900 stocks): this setup beat the average stock by ~+0.4pp over 10 days and ~+0.7pp over 20, in-sample and "
@@ -76,11 +77,14 @@ def load_segments() -> tuple[dict[str, str], list[str]]:
         try:
             r = retry(lambda: sess.get(BASE + f, timeout=30))
             r.raise_for_status()
-            syms = pd.read_csv(io.StringIO(r.text))["Symbol"].str.strip()
+            df = pd.read_csv(io.StringIO(r.text))
+            syms = df["Symbol"].str.strip()
             if len(syms) < 10:
                 raise ValueError("too few rows")
-            for x in syms:
+            for x, ind in zip(syms, df["Industry"].astype(str).str.strip() if "Industry" in df else [""] * len(syms)):
                 seg.setdefault(x, name)
+                if ind and ind != "nan":
+                    INDUSTRY.setdefault(x, ind)
         except Exception as e:
             log.error("segment %s failed: %s", name, e)
             failed.append(name)

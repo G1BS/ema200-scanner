@@ -11,23 +11,17 @@ MIN_PRICE = float(os.getenv("BT_MIN_PRICE", 20))
 PERIOD = os.getenv("BT_PERIOD", "5y")
 HOLD = (5, 10, 20)
 
-Zv = lambda **kw: (lambda f: engine.zone(f, kw))
-Cv = lambda **kw: (lambda f: engine.precross(f, kw))
-Vr = lambda **kw: (lambda f: engine.vreclaim(f, kw))
-base = dict(age=5, hi=.12)
-nat_risk = lambda f: 1 - (f["low10"] * 0.995).clip(upper=f["close"] * (1 - 2 * f["atrp"])) / f["close"]     # stop distance before the 8% cap
-P_ = lambda f: engine.zone_prod(f)
+E = engine
+ALL = lambda f: E.s1_cross(f) | E.s2_approach(f) | E.s3_retest(f) | E.s4_breakout(f) | E.s4_pullback(f)
 VARIANTS = {
-    "PROD (current)": P_,
-    "PROD, no V-dip: never >5% below 200EMA in last 20 bars": lambda f: P_(f) & (f["min20dist"] >= -.05),
-    "PROD, never >8% below in last 20 bars": lambda f: P_(f) & (f["min20dist"] >= -.08),
-    "PROD, never >12% below in last 20 bars": lambda f: P_(f) & (f["min20dist"] >= -.12),
-    "PROD, V-dip subset (>8% below in last 20 bars)": lambda f: P_(f) & (f["min20dist"] < -.08),
-    "PROD, dist <= 8% above 200EMA": lambda f: P_(f) & (f["dist"] <= .08),
-    "PROD, volume >= 2.5x": lambda f: P_(f) & (f["vol3"] >= 2.5),
-    "PROD, natural stop <= 8% (not capped)": lambda f: P_(f) & (nat_risk(f) <= .08),
-    "PROD, natural stop > 8% (capped)": lambda f: P_(f) & (nat_risk(f) > .08),
-    "PROD, natural stop <= 6%": lambda f: P_(f) & (nat_risk(f) <= .06),
+    "1 Fresh cross (guarded)": lambda f: E.s1_cross(f),
+    "1 Fresh cross (no guards)": lambda f: E.s1_cross(f, guard=False),
+    "1b Falling-200 reclaim (guarded)": lambda f: E.s1_falling(f),
+    "2 Approaching": lambda f: E.s2_approach(f),
+    "3 Retest bounce": lambda f: E.s3_retest(f),
+    "4a Breakout continuation": lambda f: E.s4_breakout(f),
+    "4b Pullback continuation": lambda f: E.s4_pullback(f),
+    "ALL setups (1+2+3+4a+4b)": ALL,
 }
 STOP, TGT, MAXH = 0.05, 0.10, 20
 BUCKET_FEATURES = ["clust_pre", "astack", "dist", "vol3", "rsi", "rs", "rs_chg", "bbw_pct", "slope200", "below120", "hi52", "mom20", "mom60", "ud", "atrp", "clv"]
@@ -75,15 +69,23 @@ def fetch(symbols):
     return out
 
 
-def run(data) -> pd.DataFrame:
+def nifty(period):
+    import yfinance as yf
+    return scanner.retry(lambda: yf.download("^NSEI", period=period, interval="1d", auto_adjust=True, progress=False))["Close"].squeeze().dropna()
+
+
+def run(data, nf=None) -> pd.DataFrame:
     closes = pd.DataFrame({s: d["Close"] for s, d in data.items()})
     rs, rs_chg = engine.rs_panel(closes)
+    secp = engine.sector_panel(closes, scanner.INDUSTRY) if scanner.INDUSTRY else None
     breadth = (closes > closes.ewm(span=200, adjust=False).mean()).where(closes.notna()).mean(axis=1)
     rows, sample = [], []
     for k, (sym, d) in enumerate(data.items()):
         f = engine.features(d)
         f["rs"], f["rs_chg"], f["breadth"] = rs[sym].reindex(f.index), rs_chg[sym].reindex(f.index), breadth.reindex(f.index)
         H_, L_, O_, C_ = (d[k].to_numpy() for k in ("High", "Low", "Open", "Close"))
+        f = engine.add_ctx(f, nf, secp[scanner.INDUSTRY[sym]] if secp is not None and scanner.INDUSTRY.get(sym) in getattr(secp, "columns", []) else None)
+        q = engine.quality(f)
         entry = d["Open"].shift(-1)
         fw = {h: d["Close"].shift(-h) / entry - 1 for h in HOLD}
         mfe = d["High"].rolling(10).max().shift(-10) / entry - 1
@@ -98,7 +100,7 @@ def run(data) -> pd.DataFrame:
             if sig.any():
                 g = pd.DataFrame({"variant": name, "symbol": sym, "date": d.index[sig], "r5": fw[5][sig].to_numpy(),
                                   "r10": fw[10][sig].to_numpy(), "r20": fw[20][sig].to_numpy(),
-                                  "mfe": mfe[sig].to_numpy(), "mae": mae[sig].to_numpy(),
+                                  "mfe": mfe[sig].to_numpy(), "mae": mae[sig].to_numpy(), "score": q[sig].to_numpy(),
                                   "pay": payoff(np.flatnonzero(sig), H_, L_, O_, C_)})
                 rows.append(g)
     return pd.concat(rows, ignore_index=True), pd.concat(sample)
@@ -137,7 +139,13 @@ def main() -> int:
     syms = scanner.load_universe()
     data = fetch(syms)
     log.info("stocks with history: %d", len(data))
-    t, s = run(data)
+    scanner.load_segments()
+    log.info("industries mapped: %d", len(scanner.INDUSTRY))
+    t, s = run(data, nifty(PERIOD))
+    a = t[t["variant"].str.startswith("ALL")]
+    extra = [a[a["score"] >= th].assign(variant=f"ALL setups with score >= {th}") for th in (50, 60, 70)]
+    extra += [t[(t["variant"].str[:2].isin(["1 ", "2 ", "3 ", "4a", "4b"])) & (t["score"] >= 60)].assign(variant="(each setup) score >= 60")]
+    t = pd.concat([t] + extra, ignore_index=True)
     s["date"] = s.index
     # excess returns vs same-day average eligible stock (removes the market regime)
     m10, m20 = s.groupby("date")["r10"].mean(), s.groupby("date")["r20"].mean()
