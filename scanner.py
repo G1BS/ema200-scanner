@@ -97,14 +97,14 @@ def load_segments() -> tuple[dict[str, str], list[str]]:
     return seg, failed
 
 
-def download(symbols: list[str]) -> dict[str, pd.DataFrame]:
+def download(symbols: list[str], period: str = "2y") -> dict[str, pd.DataFrame]:
     import yfinance as yf
     out = {}
     for i in range(0, len(symbols), CHUNK):
         part = symbols[i:i + CHUNK]
         tk = [s + ".NS" for s in part]
         try:
-            raw = retry(lambda: yf.download(tk, period="2y", interval="1d", auto_adjust=True,
+            raw = retry(lambda: yf.download(tk, period=period, interval="1d", auto_adjust=True,
                                             group_by="ticker", threads=True, progress=False))
         except Exception as e:
             log.error("chunk %d failed: %s", i // CHUNK, e)
@@ -120,10 +120,10 @@ def download(symbols: list[str]) -> dict[str, pd.DataFrame]:
     return out
 
 
-def nifty_series():
+def nifty_series(period="2y"):
     try:
         import yfinance as yf
-        return retry(lambda: yf.download("^NSEI", period="2y", interval="1d", auto_adjust=True, progress=False))["Close"].squeeze().dropna()
+        return retry(lambda: yf.download("^NSEI", period=period, interval="1d", auto_adjust=True, progress=False))["Close"].squeeze().dropna()
     except Exception:
         return None
 
@@ -307,7 +307,7 @@ def make_note(r, dl: dict) -> str:
     return base + (f" · Del {d[0]:.0f}%{'↑' if d[0] >= 1.2 * d[1] else ''}" if d else "")
 
 
-def build_alert(best: pd.DataFrame, watch: pd.DataFrame, base: dict, failed: list[str] | None = None, total: int | None = None) -> str:
+def build_alert(best: pd.DataFrame, watch: pd.DataFrame, base: dict, failed: list[str] | None = None, total: int | None = None, disc: pd.DataFrame | None = None) -> str:
     link = lambda s: f'<a href="https://www.tradingview.com/chart/?symbol=NSE%3A{_tv(s)}">{escape(s)}</a>'
     b = base.get("best")
     names = best["symbol"].tolist() if len(best) else []
@@ -328,6 +328,10 @@ def build_alert(best: pd.DataFrame, watch: pd.DataFrame, base: dict, failed: lis
         out.append("\n<b>👀 Watch · setups with no proven edge</b>")
         for r in watch.head(5).itertuples():
             out.append(f"{link(r.symbol)} · {r.setup} · score {r.score:g} · entry {px(r.entry_lo)}-{px(r.entry_hi)} · stop {px(r.stop)} (−{r.risk:.1f}%)")
+    if disc is not None and len(disc):
+        out.append(f"\n<b>🧪 Discovery engine · {len(disc)} stocks match patterns that passed validation</b>")
+        for r in disc.head(6).itertuples():
+            out.append(f"{link(r.symbol)} · score {r.score:g}{' · 🆕' if r.novel else ''}{f' · {r.n_rules} rules' if r.n_rules > 1 else ''}\n   {escape(r.text[:140])}")
     if add:
         out.append("\nAdd new to TradingView (tap to copy):\n<code>" + ",".join("NSE:" + _tv(s) for s in add) + "</code>")
     if failed:
@@ -394,9 +398,17 @@ def main() -> int:
     best = enrich(best_all.head(PICK_MAX))
     watch = enrich(watch.head(5))
     dl = delivery(list(best["symbol"]) + list(watch["symbol"]))
+    disc, avoid = pd.DataFrame(), set()
+    STAGE[0] = "discovery"
+    try:
+        import discover
+        disc, avoid = discover.live_matches(data, nifty, INDUSTRY)
+    except Exception as e:
+        NOTE[0] = f"discovery {type(e).__name__}: {str(e)[:60]}"
+        log.exception("discovery matching failed")
     for df in (best, watch):
         if len(df):
-            df["note"] = [make_note(r, dl) for r in df.itertuples()]
+            df["note"] = [make_note(r, dl) + (" · ⚠️ avoid-pattern" if r.symbol in avoid else "") for r in df.itertuples()]
     asof = stats["asof"]
     stats["nifty"] = nifty_vs_ema(nifty)
     summary = os.getenv("GITHUB_STEP_SUMMARY")
@@ -419,7 +431,7 @@ def main() -> int:
         log.exception("render failed")
     STAGE[0] = "notify"
     base = load_baseline(asof, {"best": best["symbol"].tolist()})
-    msg = build_alert(best, watch, base, failed, total)
+    msg = build_alert(best, watch, base, failed, total, disc)
     cap = f"200 EMA Setup Radar · {asof} · {total} best · {len(watch)} watch"
     if pngs and notify_photo(pngs[0], cap):
         return 7 if not notify(msg) else 4 if failed else 0
