@@ -25,10 +25,16 @@ SEGMENTS = [("Nifty 50", "ind_nifty50list.csv"), ("Next 50", "ind_niftynext50lis
             ("Microcap 250", "ind_niftymicrocap250_list.csv")]
 OTHER = "Others"
 INDUSTRY: dict = {}      # symbol -> NSE industry (from the index constituent files)
-COLS = ["symbol", "segment", "close", "dist", "age", "x2150", "vol", "rsi", "rs", "tangle", "slope", "stop", "risk"]
+COLS = ["symbol", "segment", "industry", "setup", "setups", "score", "close", "dist", "rsi", "adx", "vol", "rs", "entry_lo", "entry_hi", "stop", "risk", "t1", "t2", "rr_res", "note"]
+MIN_SCORE = float(os.getenv("MIN_SCORE", 65))              # validated: score >= 65 ranks better out-of-sample
+WATCH_SCORE = float(os.getenv("WATCH_SCORE", 55))
+MIN_RESIST = 1.0                                           # skip if resistance is < 1R above entry
+PROVEN = {"Cross": lambda f: engine.s1_cross(f, guard=False) & (f["upwick"] <= .35), "Breakout": engine.s4_breakout, "Pullback": engine.s4_pullback}
+UNPROVEN = {"Retest": engine.s3_retest, "Approach": engine.s2_approach}      # backtest: no edge -> watch box only
+PRIORITY = ["Cross", "Breakout", "Pullback", "Retest", "Approach"]
 MAX_DE = float(os.getenv("MAX_DE", 100))                   # yfinance debtToEquity is in % (100 = 1.0x)
-NOTE_BT = ("Backtest (5y, ~1,900 stocks): this setup beat the average stock by ~+0.4pp over 10 days and ~+0.7pp over 20, in-sample and "
-           "out-of-sample. Small edge: size small and use the stop. Reclaims from far below a falling 200 EMA tested negative and are excluded.")
+NOTE_BT = ("Backtest (5y, ~1,900 stocks): Cross, Breakout and Pullback setups beat the average stock by ~+0.3 to +1pp over 10 days, "
+           "score 65+ did better out-of-sample. Small edge: size small, use the stop. Approach/Retest showed no edge (watch only).")
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("radar")
@@ -114,13 +120,60 @@ def download(symbols: list[str]) -> dict[str, pd.DataFrame]:
     return out
 
 
-def nifty_vs_ema():
+def nifty_series():
     try:
         import yfinance as yf
-        d = retry(lambda: yf.download("^NSEI", period="2y", interval="1d", auto_adjust=True, progress=False))["Close"].squeeze().dropna()
-        return float(d.iloc[-1] / d.ewm(span=200, adjust=False).mean().iloc[-1] - 1)
+        return retry(lambda: yf.download("^NSEI", period="2y", interval="1d", auto_adjust=True, progress=False))["Close"].squeeze().dropna()
     except Exception:
         return None
+
+
+def nifty_vs_ema(n=None):
+    n = nifty_series() if n is None else n
+    return None if n is None or len(n) < 200 else float(n.iloc[-1] / n.ewm(span=200, adjust=False).mean().iloc[-1] - 1)
+
+
+def delivery(symbols, days=22) -> dict:
+    """Best effort: NSE bhavcopy delivery %. Returns {sym: (latest%, avg%)}; {} if NSE is unreachable. Informational, not scored."""
+    import datetime as dt
+    from concurrent.futures import ThreadPoolExecutor
+    if not symbols:
+        return {}
+    sess = requests.Session()
+    sess.headers["User-Agent"] = "Mozilla/5.0"
+    try:
+        sess.get("https://www.nseindia.com", timeout=15)
+    except Exception:
+        return {}
+    ds, d = [], dt.date.today()
+    while len(ds) < days:
+        if d.weekday() < 5:
+            ds.append(d)
+        d -= dt.timedelta(days=1)
+
+    def one(day):
+        try:
+            r = sess.get(f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{day:%d%m%Y}.csv", timeout=25)
+            if r.status_code != 200:
+                return None
+            df = pd.read_csv(io.StringIO(r.text), skipinitialspace=True)
+            df.columns = [c.strip() for c in df.columns]
+            df = df[df["SERIES"].str.strip() == "EQ"]
+            df = df.set_index(df["SYMBOL"].str.strip())
+            return day, pd.to_numeric(df["DELIV_PER"], errors="coerce")
+        except Exception:
+            return None
+    with ThreadPoolExecutor(6) as ex:
+        got = sorted([x for x in ex.map(one, ds) if x], key=lambda t: t[0])
+    if len(got) < 5:
+        return {}
+    panel = pd.DataFrame({day: s for day, s in got})
+    out = {}
+    for sym in symbols:
+        if sym in panel.index and panel.loc[sym].notna().sum() >= 5:
+            row = panel.loc[sym].dropna()
+            out[sym] = (float(row.iloc[-1]), float(row.iloc[:-1].mean()))
+    return out
 
 
 def fetch_info(sym: str) -> dict:
@@ -133,15 +186,34 @@ def fetch_info(sym: str) -> dict:
 
 
 # ------------------------------------------------------------------ scan
-def scan(data: dict, seg: dict | None = None):
-    """Returns (zone df, stats). Rule from engine.zone_prod; levels computed here."""
+def levels(x, setup: str) -> dict:
+    """Entry zone, stop, targets (2R / 3.5R) and room to the nearest resistance."""
+    cl, atr = float(x["close"]), float(x["atrp"]) * float(x["close"])
+    if setup == "Approach":
+        lo, hi = float(x["ema200"]) * 1.002, float(x["ema200"]) * 1.012
+    elif setup == "Pullback":
+        lo, hi = cl - .25 * atr, cl + .25 * atr
+    else:
+        lo, hi = cl, cl + .5 * atr
+    mid = (lo + hi) / 2
+    stop = max(min(float(x["low10"]) * .995, mid - 2 * atr), mid * (1 - MAX_RISK))     # under 10d low, >= 2 ATR away, max 8%
+    r = mid - stop
+    res = float(x["res40"]) if x["res40"] == x["res40"] else 0.0
+    return {"entry_lo": lo, "entry_hi": hi, "stop": stop, "risk": (1 - stop / mid) * 100, "t1": mid + 2 * r, "t2": mid + 3.5 * r,
+            "rr_res": (res - mid) / r if res > mid else 99.0}
+
+
+def scan(data: dict, seg: dict | None = None, nifty=None):
+    """Returns (best df, watch df, stats). Setups from engine; ranked by quality score."""
     seg = seg or {}
+    empty = pd.DataFrame(columns=COLS)
     if not data:
-        return pd.DataFrame(columns=COLS), {}
+        return empty, empty.copy(), {}
     latest = max(d.index[-1] for d in data.values())
     ok = {s: d for s, d in data.items() if len(d) >= MIN_BARS and (latest - d.index[-1]).days <= MAX_STALE_DAYS}
     closes = pd.DataFrame({s: d["Close"] for s, d in ok.items()})
     rs, _ = engine.rs_panel(closes)
+    secp = engine.sector_panel(closes, INDUSTRY) if INDUSTRY else None
     above = (closes.iloc[-1] > closes.ewm(span=200, adjust=False).mean().iloc[-1])[closes.iloc[-1].notna()]
     rows, n = [], 0
     for sym, d in ok.items():
@@ -151,22 +223,28 @@ def scan(data: dict, seg: dict | None = None):
         n += 1
         f = engine.features(d)
         f["rs"] = rs[sym].reindex(f.index)
-        r = f.iloc[-1:]
-        if not bool(engine.zone_prod(r).iloc[0]):
+        ind = INDUSTRY.get(sym)
+        f = engine.add_ctx(f, nifty, secp[ind] if secp is not None and ind in secp.columns else None)
+        t = f.tail(5)
+        hit = [k for k in PRIORITY if (k in PROVEN or k in UNPROVEN) and bool({**PROVEN, **UNPROVEN}[k](t).iloc[-1])]
+        if not hit:
             continue
-        x = r.iloc[0]
-        cl = float(x["close"])
-        # stop: below the 10-day low but at least 2x ATR away (daily noise), never wider than MAX_RISK
-        stop = max(min(float(x["low10"]) * 0.995, cl * (1 - 2 * float(x["atrp"]))), cl * (1 - MAX_RISK))
-        rows.append({"symbol": sym, "segment": seg.get(sym, OTHER), "close": round(cl, 2), "dist": round(float(x["dist"]) * 100, 1),
-                     "age": int(x["astack"]), "x2150": int(x["a2150"]), "vol": round(float(x[engine.ZP.get("volcol", "vol3")]), 1),
-                     "rsi": int(round(x["rsi"])), "rs": int(round(x["rs"])) if x["rs"] == x["rs"] else 0,
-                     "tangle": round(float(x["clust_pre"]) * 100, 1), "slope": round(float(x["slope200"]) * 100, 2),
-                     "stop": round(stop, 2), "risk": round((1 - stop / cl) * 100, 1)})
-    zn = pd.DataFrame(rows, columns=COLS)
-    zn = zn.sort_values(["age", "rs"], ascending=[True, False]).reset_index(drop=True)      # freshest first, then strongest
-    stats = {"breadth": float(above.mean()) if len(above) else None, "scanned": n, "asof": latest.date(), "n_zone": len(zn)}
-    return zn, stats
+        x = t.iloc[-1]
+        setup = hit[0]
+        lv = levels(x, setup)
+        if setup in PROVEN and lv["rr_res"] < MIN_RESIST:
+            continue                                                     # resistance too close: poor risk-reward
+        sc = float(engine.quality(t.tail(1)).iloc[0])
+        rows.append({"symbol": sym, "segment": seg.get(sym, OTHER), "industry": ind or "", "setup": setup, "setups": "+".join(hit), "score": sc,
+                     "close": round(float(x["close"]), 2), "dist": round(float(x["dist"]) * 100, 1), "rsi": int(round(x["rsi"])),
+                     "adx": int(round(x["adx"])) if x["adx"] == x["adx"] else 0, "vol": round(float(x["vol3"]), 1),
+                     "rs": int(round(x["rs"])) if x["rs"] == x["rs"] else 0, "note": "", **{k: round(v, 2) for k, v in lv.items()}})
+    df = pd.DataFrame(rows, columns=COLS)
+    prov = df["setup"].isin(PROVEN)
+    best = df[prov & (df["score"] >= MIN_SCORE)].sort_values("score", ascending=False).reset_index(drop=True)
+    watch = df[~prov & (df["score"] >= WATCH_SCORE)].sort_values("score", ascending=False).reset_index(drop=True)
+    stats = {"breadth": float(above.mean()) if len(above) else None, "scanned": n, "asof": latest.date(), "n_best": len(best), "n_watch": len(watch)}
+    return best, watch, stats
 
 
 def enrich(df: pd.DataFrame) -> pd.DataFrame:
@@ -219,22 +297,37 @@ def _tv(sym: str) -> str:
     return re.sub(r"[&-]", "_", sym)      # TradingView writes M&M as M_M, BAJAJ-AUTO as BAJAJ_AUTO
 
 
-def build_alert(zn: pd.DataFrame, base: dict, failed: list[str] | None = None, total: int | None = None) -> str:
+def px(v) -> str:
+    return f"{v:,.0f}" if v >= 1000 else f"{v:,.1f}"
+
+
+def make_note(r, dl: dict) -> str:
+    d = dl.get(r.symbol)
+    base = f"RSI {r.rsi} · ADX {r.adx} · vol {r.vol:g}×"
+    return base + (f" · Del {d[0]:.0f}%{'↑' if d[0] >= 1.2 * d[1] else ''}" if d else "")
+
+
+def build_alert(best: pd.DataFrame, watch: pd.DataFrame, base: dict, failed: list[str] | None = None, total: int | None = None) -> str:
     link = lambda s: f'<a href="https://www.tradingview.com/chart/?symbol=NSE%3A{_tv(s)}">{escape(s)}</a>'
-    b = base.get("zn")
-    names = zn["symbol"].tolist() if len(zn) else []
-    out, add = [f"<b>🎯 200 EMA zone breaks · {total if total is not None else len(names)}</b> (price + 21/50 EMAs breaking up through the 200 EMA)"], []
-    for r in zn.itertuples():
+    b = base.get("best")
+    names = best["symbol"].tolist() if len(best) else []
+    out, add = [f"<b>🎯 Best opportunities · {total if total is not None else len(names)}</b> (ranked by setup quality, 0-100)"], []
+    for r in best.itertuples():
         new = b is None or r.symbol not in b
         if new:
             add.append(r.symbol)
-        day = "day 0" if r.age == 0 else f"day {r.age}"
-        out.append(f"{'🆕' if new else '✅'} {link(r.symbol)} · {r.dist:+g}% vs 200EMA · {day} · vol {r.vol:g}× · RSI {r.rsi} · stop {r.stop:g} (−{r.risk:g}%)")
+        out.append(f"{'🆕' if new else '✅'} {link(r.symbol)} · <b>{r.setup}</b> · score {r.score:g}\n"
+                   f"   entry {px(r.entry_lo)}-{px(r.entry_hi)} · stop {px(r.stop)} (−{r.risk:.1f}%) · T1 {px(r.t1)} · T2 {px(r.t2)} · R:R 1:2 / 1:3.5"
+                   + (f" · resistance caps at {r.rr_res:.1f}R" if r.rr_res < 2 else "") + f"\n   {r.note}")
     if not names:
         out.append("none today")
     gone = [s for s in (b or []) if s not in names]
     if gone:
         out.append("➖ Dropped: " + ", ".join(escape(s) for s in gone))
+    if len(watch):
+        out.append("\n<b>👀 Watch · setups with no proven edge</b>")
+        for r in watch.head(5).itertuples():
+            out.append(f"{link(r.symbol)} · {r.setup} · score {r.score:g} · entry {px(r.entry_lo)}-{px(r.entry_hi)} · stop {px(r.stop)} (−{r.risk:.1f}%)")
     if add:
         out.append("\nAdd new to TradingView (tap to copy):\n<code>" + ",".join("NSE:" + _tv(s) for s in add) + "</code>")
     if failed:
@@ -295,32 +388,39 @@ def main() -> int:
     STAGE[0] = "segments"
     seg, failed = load_segments()
     STAGE[0] = "scan"
-    zn_all, stats = scan(data, seg)
-    total = len(zn_all)
-    zn = enrich(zn_all.head(PICK_MAX))
+    nifty = nifty_series()
+    best_all, watch, stats = scan(data, seg, nifty)
+    total = len(best_all)
+    best = enrich(best_all.head(PICK_MAX))
+    watch = enrich(watch.head(5))
+    dl = delivery(list(best["symbol"]) + list(watch["symbol"]))
+    for df in (best, watch):
+        if len(df):
+            df["note"] = [make_note(r, dl) for r in df.itertuples()]
     asof = stats["asof"]
+    stats["nifty"] = nifty_vs_ema(nifty)
     summary = os.getenv("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as f:
-            f.write(f"### {asof}: {total} stocks breaking up through the 200 EMA zone ({stats['scanned']} scanned)\n\n"
-                    "| Symbol | Segment | Sector | Close | vs 200EMA % | Day | Vol× | RSI | RS | Stop | Risk % |\n|---|---|---|---|---|---|---|---|---|---|---|\n")
-            for r in zn.itertuples():
-                f.write(f"| {r.symbol} | {r.segment} | {r.sector} | {r.close} | {r.dist} | {r.age} | {r.vol} | {r.rsi} | {r.rs} | {r.stop} | {r.risk} |\n")
-    log.info("%d zone breaks as of %s", total, asof)
+            f.write(f"### {asof}: {total} best opportunities, {len(watch)} watch ({stats['scanned']} scanned)\n\n"
+                    "| Symbol | Setup | Score | Close | Entry | Stop | T1 | T2 | Note |\n|---|---|---|---|---|---|---|---|---|\n")
+            for r in pd.concat([best, watch]).itertuples():
+                f.write(f"| {r.symbol} | {r.setups} | {r.score} | {r.close} | {r.entry_lo}-{r.entry_hi} | {r.stop} | {r.t1} | {r.t2} | {r.note} |\n")
+    log.info("%d best, %d watch as of %s", total, len(watch), asof)
 
     STAGE[0] = "render"
     pngs = None
     try:
         import dashboard
-        stats["nifty"] = nifty_vs_ema()
-        pngs = dashboard.render_all(zn, spark(data, zn["symbol"]), stats)
+        syms = list(best["symbol"]) + list(watch["symbol"])
+        pngs = dashboard.render_all(best, watch, spark(data, syms), stats)
     except Exception as e:
         NOTE[0] = f"render {type(e).__name__}: {str(e)[:80]}"
         log.exception("render failed")
     STAGE[0] = "notify"
-    base = load_baseline(asof, {"zn": zn["symbol"].tolist()})
-    msg = build_alert(zn, base, failed, total)
-    cap = f"200 EMA Zone Radar · {asof} · {total} stocks"
+    base = load_baseline(asof, {"best": best["symbol"].tolist()})
+    msg = build_alert(best, watch, base, failed, total)
+    cap = f"200 EMA Setup Radar · {asof} · {total} best · {len(watch)} watch"
     if pngs and notify_photo(pngs[0], cap):
         return 7 if not notify(msg) else 4 if failed else 0
     ok = notify(msg)                                  # text fallback keeps the alert flowing

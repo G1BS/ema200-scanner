@@ -1,39 +1,47 @@
-"""Replay the production rule on specific stocks: python check.py SYMBOL[:START:END] ... -> report.md
-Shows when the rule fired and, per bar in the window, each condition so you can see what blocked it."""
+"""Replay the scanner on named stocks: python check.py SYM [SYM...] -> report.md (setups matched, score, and why-not for the Cross rule)."""
 import sys
 import pandas as pd
 import engine, scanner
 
-P = engine.ZP
+ALL = {**scanner.PROVEN, **scanner.UNPROVEN, "Falling-reclaim": lambda f: engine.s1_falling(f)}
 
 
-def conds(f):
-    return pd.DataFrame({
-        "close": f["close"].round(1), "dist%": (f["dist"] * 100).round(1), "tangle%": (f["clust_pre"] * 100).round(1),
-        "stack_age": f["astack"], "21>50_age": f["a2150"], "vol3x": f["vol3"].round(1), "rsi": f["rsi"].round(0),
-        "slope200%": (f["slope200"] * 100).round(1),
-        "ok_dist": f["dist"].between(P["lo"], P["hi"]), "ok_tangle": f["clust_pre"] <= P["clust"],
-        "ok_stack": (f["astack"] >= 0) & (f["astack"] <= P["age"]), "ok_21>50": (f["a2150"] >= 0) & (f["a2150"] <= P["xage"]),
-        "ok_vol": f["vol3"] >= P["vol"], "ok_rsi": f["rsi"].between(*P["rsi"]) & (f["rsi"] > f["rsi5"]),
-        "ok_slope": f["slope200"] >= P["slope"], "SIGNAL": engine.zone_prod(f)})
+def why(f):
+    P = engine.ZP
+    r = f.iloc[-1]
+    checks = {"dist": P["lo"] <= r.dist <= P["hi"], "tangle<=4%": r.clust_pre <= P["clust"], "stack<=5d": 0 <= r.astack <= P["age"],
+              "21>50<=10d": 0 <= r.a2150 <= P["xage"], "vol3>=1.5": r.vol3 >= P["vol"], "rsi50-80 rising": 50 <= r.rsi <= 80 and r.rsi > r.rsi5,
+              "200slope>=-.5%": r.slope200 >= P["slope"], "wick<=.35": r.upwick <= .35}
+    return ", ".join(k for k, v in checks.items() if not v) or "none"
 
 
-def main(args):
-    import yfinance as yf
-    out = ["# Replay of the production rule\n"]
-    for a in args:
-        sym, *w = a.split(":")
-        d = scanner.retry(lambda: yf.download(sym + ".NS", period="2y", interval="1d", auto_adjust=True, progress=False))
-        d.columns = [c[0] if isinstance(c, tuple) else c for c in d.columns]
-        d = d[["Open", "High", "Low", "Close", "Volume"]].dropna(subset=["Close", "High", "Low"])
+def main(syms):
+    data = scanner.download(scanner.load_universe())
+    for s in syms:                                       # ETFs etc. outside the equity list
+        if s not in data:
+            data.update(scanner.download([s]))
+    seg, _ = scanner.load_segments()
+    nifty = scanner.nifty_series()
+    closes = pd.DataFrame({s: d["Close"] for s, d in data.items() if len(d) >= scanner.MIN_BARS})
+    rs, _r = engine.rs_panel(closes)
+    secp = engine.sector_panel(closes, scanner.INDUSTRY) if scanner.INDUSTRY else None
+    rows = []
+    for s in syms:
+        d = data.get(s)
+        if d is None or len(d) < 300:
+            rows.append(f"| {s} | no data |"); continue
         f = engine.features(d)
-        c = conds(f)
-        out.append(f"\n## {sym}: signal dates (last 500 bars)\n")
-        sig = c[c["SIGNAL"]].tail(500)
-        out.append(sig[["close", "dist%", "stack_age", "21>50_age", "vol3x", "rsi", "slope200%"]].to_markdown() if len(sig) else "none")
-        if w:
-            out.append(f"\n## {sym}: condition table {w[0]} .. {w[1]}\n")
-            out.append(c.loc[w[0]:w[1]].to_markdown())
+        f["rs"] = rs[s].reindex(f.index) if s in rs.columns else float("nan")
+        ind = scanner.INDUSTRY.get(s)
+        f = engine.add_ctx(f, nifty, secp[ind] if secp is not None and ind in secp.columns else None)
+        t = f.tail(5)
+        x = t.iloc[-1]
+        hit = [k for k, fn in ALL.items() if bool(fn(t).iloc[-1])]
+        liq = float((d["Close"] * d["Volume"]).tail(20).mean()) >= scanner.MIN_AVG_VALUE
+        rows.append(f"| {s} | {','.join(hit) or '-'} | {engine.quality(t.tail(1)).iloc[0]:.0f} | {x.dist*100:+.1f}% | {x.rsi:.0f} | {x.adx:.0f} | {x.vol3:.1f}x | "
+                    f"{x.rs:.0f} | {x.slope200*100:+.1f}% | {'Y' if liq else 'N'} | {why(f) if 'Cross' not in hit else '-'} |")
+    out = ["# Replay (last bar)\n", "| Symbol | Setups matched | Score | vs 200EMA | RSI | ADX | Vol3 | RS | 200 slope | Liquid | Cross rule fails on |",
+           "|---|---|---|---|---|---|---|---|---|---|---|"] + rows
     open("report.md", "w").write("\n".join(out))
     print("\n".join(out))
 

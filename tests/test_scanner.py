@@ -19,7 +19,7 @@ def zone_stock(top=112, bdrift=-.02, base_n=70, rally=(.015, .015, .015), volm=5
         c.append(c[-1] * (1 + r))
     px = np.concatenate([A, B, c[1:]]) * scale
     v = np.full(len(px), vol); v[-(len(rally) + len(extra)):] = vol * volm
-    return pd.DataFrame({"Open": px, "High": px * 1.006, "Low": px * .994, "Close": px, "Volume": v}, index=IDX[-len(px):])
+    return pd.DataFrame({"Open": px, "High": px * 1.002, "Low": px * .994, "Close": px, "Volume": v}, index=IDX[-len(px):])
 
 
 def universe(n_noise=80, **extra):
@@ -38,38 +38,69 @@ def last(d):
 
 
 class T(unittest.TestCase):
-    def test_pattern_fires_like_indgn(self):
-        f, r = last(zone_stock())
-        self.assertTrue(engine.zone_prod(f.tail(1)).iloc[0])
-        self.assertTrue(-3 <= r.dist * 100 <= 12 and 0 <= r.astack <= 5 and r.vol3 >= 1.5 and r.slope200 >= engine.ZP["slope"])
+    def setUp(self):
+        scanner.MIN_SCORE, scanner.WATCH_SCORE = 0, 0
+        scanner.PROVEN, scanner.UNPROVEN = dict(PROVEN0), dict(UNPROVEN0)
 
-    def test_pattern_rejections(self):
-        for name, d in {"no volume": zone_stock(volm=1.0), "extended +25%": zone_stock(extra=(.02,) * 8),
-                        "falling 200EMA (CUPID-type)": zone_stock(top=160), "below the stack": zone_stock(rally=(.003, .003, .003), volm=5)}.items():
-            f, _ = last(d)
-            self.assertFalse(engine.zone_prod(f.tail(1)).iloc[0], name)
+    def test_cross_setup_fires(self):
+        f = engine.features(zone_stock()).tail(5)
+        self.assertTrue(scanner.PROVEN["Cross"](f).iloc[-1])
 
-    def test_scan_picks_it_and_levels(self):
+    def test_rejections(self):
+        for name, d in {"no volume": zone_stock(volm=1.0), "extended": zone_stock(extra=(.02,) * 8),
+                        "falling 200EMA": zone_stock(top=160), "below the stack": zone_stock(rally=(.003,) * 3)}.items():
+            self.assertFalse(scanner.PROVEN["Cross"](engine.features(d).tail(5)).iloc[-1], name)
+
+    def test_scan_best_levels(self):
         data = universe(INDGN=zone_stock(), BIG=zone_stock(extra=(.02,) * 8), CHEAP=zone_stock(scale=.1, vol=3e6), THIN=zone_stock(vol=300))
-        zn, st = scanner.scan(data, {"INDGN": "Midcap 150"})
-        self.assertIn("INDGN", zn["symbol"].tolist())
-        self.assertTrue({"BIG", "CHEAP", "THIN"}.isdisjoint(zn["symbol"]))          # extended, penny, illiquid
-        r = zn.set_index("symbol").loc["INDGN"]
-        self.assertEqual(r.segment, "Midcap 150"); self.assertLess(r.stop, r.close)
-        self.assertTrue(1.0 <= r.risk <= scanner.MAX_RISK * 100 + .1 and r.vol >= 1.5 and 50 <= r.rsi <= 72)
-        self.assertTrue(0 <= st["breadth"] <= 1 and st["scanned"] >= 70 and st["n_zone"] == len(zn))
+        best, watch, st = scanner.scan(data, {"INDGN": "Midcap 150"})
+        self.assertIn("INDGN", best["symbol"].tolist()); self.assertTrue({"BIG", "CHEAP", "THIN"}.isdisjoint(best["symbol"]))
+        r = best.set_index("symbol").loc["INDGN"]
+        self.assertEqual((r.setup, r.segment), ("Cross", "Midcap 150")); self.assertTrue(0 <= r.score <= 100)
+        self.assertTrue(r.stop < r.entry_lo <= r.entry_hi < r.t1 < r.t2 and 1 <= r.risk <= scanner.MAX_RISK * 100 + .1 and r.rr_res >= 1)
+        self.assertAlmostEqual(r.t1 - (r.entry_lo + r.entry_hi) / 2, 2 * ((r.entry_lo + r.entry_hi) / 2 - r.stop), delta=.05)
+        self.assertTrue(0 <= st["breadth"] <= 1 and st["n_best"] == len(best))
 
-    def test_order_freshest_first(self):
-        data = universe(OLD=zone_stock(rally=(.015, .015, .015), extra=(.004, .004, .004)), FRESH=zone_stock())
-        zn, _ = scanner.scan(data)
-        ages = zn["age"].tolist()
-        self.assertEqual(ages, sorted(ages))
+    def test_score_gate_and_ranking(self):
+        data = universe(A=zone_stock(), B=zone_stock(seed=4, scale=2))
+        scanner.MIN_SCORE = 101
+        self.assertTrue(scanner.scan(data)[0].empty)
+        scanner.MIN_SCORE = 0
+        best = scanner.scan(data)[0]
+        self.assertEqual(best["score"].tolist(), sorted(best["score"], reverse=True))
 
-    def test_downtrend_not_flagged(self):
-        px = np.linspace(200, 60, N)
-        d = pd.DataFrame({"Open": px, "High": px * 1.004, "Low": px * .996, "Close": px, "Volume": np.full(N, 3e5)}, index=IDX)
-        zn, _ = scanner.scan(universe(DOWN=d))
-        self.assertNotIn("DOWN", zn["symbol"].tolist())
+    def test_unproven_goes_to_watch_only(self):
+        scanner.PROVEN = {}
+        scanner.UNPROVEN = {"Retest": lambda f: pd.Series(True, index=f.index)}
+        best, watch, _ = scanner.scan(universe(n_noise=10))
+        self.assertTrue(best.empty and len(watch) > 0 and set(watch["setup"]) == {"Retest"})
+
+    def test_levels(self):
+        x = pd.Series({"close": 100., "atrp": .02, "low10": 97., "ema200": 98., "res40": 104.})
+        lv = scanner.levels(x, "Breakout")
+        self.assertAlmostEqual(lv["entry_lo"], 100); self.assertAlmostEqual(lv["entry_hi"], 101)
+        self.assertAlmostEqual(lv["stop"], 100.5 - 2 * 2, delta=.01)            # 2 ATR below mid beats the 10d-low stop
+        self.assertAlmostEqual(lv["rr_res"], (104 - 100.5) / (100.5 - lv["stop"]), places=3)
+        self.assertEqual(scanner.levels(pd.concat([x, pd.Series({"res40": 90.})]).groupby(level=0).last(), "Breakout")["rr_res"], 99.0)    # open sky above
+        ap = scanner.levels(x, "Approach")
+        self.assertAlmostEqual(ap["entry_lo"], 98 * 1.002)
+
+    def test_delivery(self):
+        class R:
+            status_code = 200
+            text = "SYMBOL, SERIES, DELIV_PER\nABC, EQ, 60.5\nXYZ, EQ, -\nABC, BE, 10\n"
+        class S:
+            headers = {}
+            def get(self, *a, **k): return R()
+        orig = scanner.requests.Session
+        scanner.requests.Session = S
+        try:
+            d = scanner.delivery(["ABC", "XYZ"])
+            self.assertEqual(d["ABC"], (60.5, 60.5)); self.assertNotIn("XYZ", d)
+            S.get = lambda self, *a, **k: (_ for _ in ()).throw(RuntimeError("blocked"))
+            self.assertEqual(scanner.delivery(["ABC"]), {})
+        finally:
+            scanner.requests.Session = orig
 
     def test_enrich(self):
         scanner.fetch_info = lambda s: {"A": {"sector": "IT", "eg": .2, "de": 30}, "B": {"sector": "IT", "eg": .2, "de": 400},
@@ -77,39 +108,46 @@ class T(unittest.TestCase):
         df = scanner.enrich(pd.DataFrame({"symbol": list("ABCD")})).set_index("symbol")
         self.assertTrue(df.loc["A", "fund_ok"]); self.assertFalse(df.loc["B", "fund_ok"])
         self.assertTrue(df.loc["C", "fund_ok"]); self.assertIsNone(df.loc["D", "fund_ok"])
-        self.assertTrue(scanner.enrich(pd.DataFrame()).empty)
+
+    def _frame(self, rows):
+        base = {"setup": "Cross", "score": 80., "entry_lo": 100., "entry_hi": 101., "stop": 95., "risk": 5., "t1": 110., "t2": 118., "rr_res": 99., "note": "RSI 60", "segment": "Mid"}
+        return pd.DataFrame([{**base, **r} for r in rows])
 
     def test_state_and_alert(self):
         scanner.STATE = pathlib.Path(tempfile.mkdtemp()) / "s" / "shortlist.json"
-        self.assertEqual(scanner.load_baseline("2026-11-12", {"zn": ["A", "X"]}), {"zn": None})
-        self.assertEqual(scanner.load_baseline("2026-11-13", {"zn": ["A", "M&M"]}), {"zn": ["A", "X"]})
-        base = scanner.load_baseline("2026-11-13", {"zn": ["A", "M&M"]})              # same-day rerun keeps baseline
-        self.assertEqual(base["zn"], ["A", "X"])
-        zn = pd.DataFrame({"symbol": ["A", "M&M"], "dist": [1.6, 0.4], "age": [2, 0], "vol": [2.5, 5.7], "rsi": [60, 55], "stop": [95., 190.], "risk": [5., 5.]})
-        msg = scanner.build_alert(zn, base, total=7)
-        for part in ("zone breaks · 7", "Dropped: X", "NSE:M_M", "symbol=NSE%3AM_M", "day 0", "day 2", "+1.6% vs 200EMA"):
+        self.assertEqual(scanner.load_baseline("2026-11-12", {"best": ["A", "X"]}), {"best": None})
+        self.assertEqual(scanner.load_baseline("2026-11-13", {"best": ["A", "M&M"]}), {"best": ["A", "X"]})
+        base = scanner.load_baseline("2026-11-13", {"best": ["A", "M&M"]})
+        best = self._frame([{"symbol": "A"}, {"symbol": "M&M", "rr_res": 1.4, "t1": 1500.4}])
+        watch = self._frame([{"symbol": "W", "setup": "Approach", "score": 60.}])
+        msg = scanner.build_alert(best, watch, base, total=9)
+        for part in ("Best opportunities · 9", "Dropped: X", "NSE:M_M", "symbol=NSE%3AM_M", "caps at 1.4R", "Watch", "Approach", "entry 100.0-101.0", "T1 1,500"):
             self.assertIn(part, msg)
         self.assertEqual(msg.count("🆕"), 1); self.assertEqual(msg.count("✅"), 1)
         self.assertNotIn("<", re.sub(r"</?(b|a|i|code)( [^>]*)?>", "", msg)); self.assertLess(len(msg), 4000)
-        self.assertIn("none today", scanner.build_alert(pd.DataFrame(columns=scanner.COLS), {"zn": None}))
+        self.assertIn("none today", scanner.build_alert(pd.DataFrame(columns=scanner.COLS), pd.DataFrame(columns=scanner.COLS), {"best": None}))
 
     def test_render_png(self):
         data = universe(INDGN=zone_stock(), B2=zone_stock(seed=4))
-        zn, st = scanner.scan(data)
+        best, watch, st = scanner.scan(data)
         scanner.fetch_info = lambda s: {"sector": "IT", "eg": .1, "de": 10}
-        zn = scanner.enrich(zn); st["nifty"] = .03
-        png = dashboard.render_all(zn, scanner.spark(data, zn["symbol"]), st)
+        best = scanner.enrich(best); st["nifty"] = .03
+        syms = list(best["symbol"])
+        png = dashboard.render_all(best, pd.DataFrame(columns=scanner.COLS), scanner.spark(data, syms), st)
         self.assertTrue(len(png) == 1 and png[0][:4] == b"\x89PNG")
-        empty = dashboard.render_all(pd.DataFrame(columns=scanner.COLS), {}, {"n_zone": 0})
-        self.assertEqual(empty[0][:4], b"\x89PNG")
+        w = self._frame([{"symbol": syms[0], "setup": "Retest"}])
+        self.assertEqual(dashboard.render_all(pd.DataFrame(columns=scanner.COLS), w, scanner.spark(data, syms), {})[0][:4], b"\x89PNG")
 
     def test_empty_and_helpers(self):
-        zn, st = scanner.scan({})
-        self.assertTrue(zn.empty and st == {} and "symbol" in zn.columns)
+        b, w, st = scanner.scan({})
+        self.assertTrue(b.empty and w.empty and st == {} and "symbol" in b.columns)
         self.assertEqual(engine._age(np.array([False, True, False, False])).tolist(), [9999, -1, 0, 1])
-        rs, _ = engine.rs_panel(pd.DataFrame({"a": np.linspace(50, 100, N), "b": np.linspace(100, 50, N)}, index=IDX))
-        self.assertGreater(rs["a"].iloc[-1], rs["b"].iloc[-1])
+        f = engine.features(zone_stock()); f["rs"] = 50.0
+        q = engine.quality(engine.add_ctx(f, None, None))
+        self.assertTrue(((q >= 0) & (q <= 100)).all())
 
+
+PROVEN0, UNPROVEN0 = dict(scanner.PROVEN), dict(scanner.UNPROVEN)
 
 if __name__ == "__main__":
     unittest.main()
