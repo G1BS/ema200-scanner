@@ -12,16 +12,27 @@ PERIOD = os.getenv("BT_PERIOD", "5y")
 HOLD = (5, 10, 20)
 
 E = engine
-ALL = lambda f: E.s1_cross(f) | E.s2_approach(f) | E.s3_retest(f) | E.s4_breakout(f) | E.s4_pullback(f)
+G = E.GUARD
+s1 = lambda f: E.s1_cross(f, guard=False)
+S1_ = "1 Fresh cross"
 VARIANTS = {
-    "1 Fresh cross (guarded)": lambda f: E.s1_cross(f),
-    "1 Fresh cross (no guards)": lambda f: E.s1_cross(f, guard=False),
-    "1b Falling-200 reclaim (guarded)": lambda f: E.s1_falling(f),
-    "2 Approaching": lambda f: E.s2_approach(f),
-    "3 Retest bounce": lambda f: E.s3_retest(f),
+    S1_ + " | no guards": s1,
+    S1_ + " | +clv>=.6": lambda f: s1(f) & (f["clv"] >= .6),
+    S1_ + " | +upper wick<=.35": lambda f: s1(f) & (f["upwick"] <= .35),
+    S1_ + " | +gap<=4%": lambda f: s1(f) & (f["gap"] <= .04),
+    S1_ + " | +not stretched (ext21<=10%)": lambda f: s1(f) & (f["ext21"] <= .10),
+    S1_ + " | +whips<=2": lambda f: s1(f) & (f["whips"] <= 2),
+    S1_ + " | +whips<=4": lambda f: s1(f) & (f["whips"] <= 4),
+    S1_ + " | +close>ema21": lambda f: s1(f) & (f["close"] > f["ema21"]),
+    S1_ + " | +candle guard (clv,wick,gap)": lambda f: s1(f) & (f["clv"] >= .6) & (f["upwick"] <= .35) & (f["gap"] <= .04),
+    S1_ + " | +ADX>=20 & +DI>-DI": lambda f: s1(f) & (f["adx"] >= 20) & (f["pdi"] > f["mdi"]),
+    S1_ + " | +above VWAP20": lambda f: s1(f) & (f["close"] > f["vw20"]),
+    S1_ + " | +MACD up": lambda f: s1(f) & f["macd_up"],
+    S1_ + " | +benchmark RS (bm63>0)": lambda f: s1(f) & (f["bm63"] > 0),
+    S1_ + " | +100EMA aligned (e50>e100 or close>e100)": lambda f: s1(f) & (f["close"] > f["ema100"]),
     "4a Breakout continuation": lambda f: E.s4_breakout(f),
     "4b Pullback continuation": lambda f: E.s4_pullback(f),
-    "ALL setups (1+2+3+4a+4b)": ALL,
+    "PROD SET (1 unguarded + 4a + 4b)": lambda f: s1(f) | E.s4_breakout(f) | E.s4_pullback(f),
 }
 STOP, TGT, MAXH = 0.05, 0.10, 20
 BUCKET_FEATURES = ["clust_pre", "astack", "dist", "vol3", "rsi", "rs", "rs_chg", "bbw_pct", "slope200", "below120", "hi52", "mom20", "mom60", "ud", "atrp", "clv"]
@@ -142,9 +153,10 @@ def main() -> int:
     scanner.load_segments()
     log.info("industries mapped: %d", len(scanner.INDUSTRY))
     t, s = run(data, nifty(PERIOD))
-    a = t[t["variant"].str.startswith("ALL")]
-    extra = [a[a["score"] >= th].assign(variant=f"ALL setups with score >= {th}") for th in (50, 60, 70)]
-    extra += [t[(t["variant"].str[:2].isin(["1 ", "2 ", "3 ", "4a", "4b"])) & (t["score"] >= 60)].assign(variant="(each setup) score >= 60")]
+    extra = []
+    for base in ("PROD SET (1 unguarded + 4a + 4b)", S1_ + " | no guards", "4a Breakout continuation", "4b Pullback continuation"):
+        a = t[t["variant"] == base]
+        extra += [a[a["score"] >= th].assign(variant=f"{base} & score>={th}") for th in (55, 60, 65, 70, 75)]
     t = pd.concat([t] + extra, ignore_index=True)
     s["date"] = s.index
     # excess returns vs same-day average eligible stock (removes the market regime)
