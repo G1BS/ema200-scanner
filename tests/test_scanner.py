@@ -70,6 +70,15 @@ class T(unittest.TestCase):
         self.assertTrue(r.stop < r.entry_lo <= r.entry_hi < r.t1 < r.t2 and 1 <= r.risk <= scanner.MAX_RISK * 100 + .1 and r.rr_res >= 1)
         self.assertAlmostEqual(r.t1 - (r.entry_lo + r.entry_hi) / 2, 2 * ((r.entry_lo + r.entry_hi) / 2 - r.stop), delta=.05)
         self.assertTrue(0 <= st["breadth"] <= 1 and st["n_best"] == len(best))
+        f = st["funnel"]
+        self.assertTrue(f["match"] >= f["near"] >= f["room"] >= f["A"] >= 1 and f["scanned"] == st["scanned"])
+        self.assertIn("Funnel:", scanner.build_alert(best, watch, {"best": None}, funnel=f))
+
+    def test_b_grade_fills_empty_days(self):
+        data = universe(A=zone_stock())
+        scanner.MIN_SCORE = 101                                            # nothing reaches A-grade
+        best, watch, _ = scanner.scan(data)
+        self.assertTrue(best.empty and "B" in set(watch["grade"]) and (watch["grade"] == "B").sum() <= scanner.B_CAP)
 
     def test_score_gate_and_ranking(self):
         data = universe(A=zone_stock(), B=zone_stock(seed=4, scale=2))
@@ -131,7 +140,7 @@ class T(unittest.TestCase):
         best = self._frame([{"symbol": "A"}, {"symbol": "M&M", "rr_res": 1.4, "t1": 1500.4}])
         watch = self._frame([{"symbol": "W", "setup": "Approach", "score": 60.}])
         msg = scanner.build_alert(best, watch, base, total=9)
-        for part in ("Best opportunities · 9", "Dropped: X", "NSE:M_M", "symbol=NSE%3AM_M", "caps at 1.4R", "Watch", "Approach", "entry 100.0-101.0", "T1 1,500"):
+        for part in ("Best opportunities · 9", "Dropped: X", "NSE:M_M", "symbol=NSE%3AM_M", "caps at 1.4R", "B-grade", "Approach", "entry 100.0-101.0", "T1 1,500"):
             self.assertIn(part, msg)
         self.assertEqual(msg.count("🆕"), 1); self.assertEqual(msg.count("✅"), 1)
         self.assertNotIn("<", re.sub(r"</?(b|a|i|code)( [^>]*)?>", "", msg)); self.assertLess(len(msg), 4000)

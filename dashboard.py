@@ -46,7 +46,7 @@ def _price(v):
     return f"{v:,.0f}" if v >= 1000 else f"{v:,.1f}"
 
 
-def _card(ax, y, title, sub, df, series):
+def _card(ax, y, title, sub, df, series, stats_fun=''):
     n = max(len(df), 1)
     card_h = HEAD + COLH + n * ROWH
     _box(ax, MARGIN, y, W - 2 * MARGIN, card_h)
@@ -56,7 +56,9 @@ def _card(ax, y, title, sub, df, series):
     for x, lab in zip(cols, ("ENTRY ZONE", "STOP", "TARGETS T1 / T2", "R:R")):
         ax.text(x, y + HEAD + 0.08, lab, size=4.8, color=MUTED, va="center")
     if df.empty:
-        ax.text(W / 2, y + HEAD + COLH + ROWH / 2, "none today", size=8, color=MUTED, ha="center", va="center")
+        ax.text(W / 2, y + HEAD + COLH + ROWH / 2 - 0.08, "none today", size=8, color=MUTED, ha="center", va="center")
+        if stats_fun:
+            ax.text(W / 2, y + HEAD + COLH + ROWH / 2 + 0.12, stats_fun, size=5.4, color=MUTED, ha="center", va="center")
     for i, r in enumerate(df.itertuples()):
         cy = y + HEAD + COLH + i * ROWH + ROWH / 2
         x0 = MARGIN
@@ -87,9 +89,11 @@ def render_all(best, watch, series, stats):
     ax = fig.add_axes([0, 0, 1, 1])
     ax.set_xlim(0, W); ax.set_ylim(h, 0); ax.axis("off")
     y = _pulse(ax, stats, 0.15) + 0.15
-    y = _card(ax, y, "Best opportunities", "ranked by quality score (circle, 0-100)", best, series)
+    f = stats.get("funnel")
+    fun = f"{f['match']} setups matched → {f['near']} near the 200 EMA → {f['room']} with room → {f['A']} scored ≥65" if f else ""
+    y = _card(ax, y, "Best opportunities (A-grade)", "ranked by quality score (circle, 0-100)", best, series, fun)
     if len(watch):
-        y = _card(ax, y, "Watch (setups with no proven edge)", "Approach / Retest", watch, series)
+        y = _card(ax, y, "B-grade & watch", "B = valid setup, lower score · Approach/Retest = no proven edge", watch, series)
     ly = h - 0.38
     ax.text(0.2, ly, "Lines: price (white) · 21 EMA (orange) · 50 EMA (green) · 200 EMA (red).  Stop: under 10-day low / 2x ATR (max 8%).  T1 = 2R, T2 = 3.5R.",
             size=5.1, color=MUTED, va="center")
