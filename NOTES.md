@@ -30,3 +30,4 @@ Synthetic proof: finds a planted 1.2% pattern, 0 false rules on 6 null seeds; fe
 ## Status / next
 - Discovery first full run dispatched Nov 17; read its diag + Telegram report. Then monitor scans a few days; offer V-dip filter; optional Cloudflare Worker for instant /scan.
 - User to revoke the GitHub PAT and Telegram bot token pasted in chat (revoked Telegram token breaks alerts: update repo secret).
+- Gotcha: one NaN target poisons every conjunction containing the row (cand=0 on real data); build() and discover() now drop NaN y. Check diag 'stk=.. rows=.. atoms=..' to confirm data volume and start date (is yfinance period 7y valid? else use 10y).

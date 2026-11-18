@@ -33,6 +33,12 @@ class T(unittest.TestCase):
         best = res["rules"][0]
         self.assertGreater(best["x10"], .004); self.assertGreater(best["score"], 40); self.assertEqual(len(res["rules"]) <= 30, True)
 
+    def test_nan_targets_do_not_poison_mining(self):
+        P = synth()
+        P.loc[P.sample(40, random_state=1).index, "y10"] = np.nan          # real data has a few missing targets
+        res, _, _ = discover.discover(P, placebos=0)
+        self.assertGreater(res["funnel"]["cand"], 0); self.assertGreaterEqual(len(res["rules"]), 1)
+
     def test_no_pattern_no_rules(self):
         res, _, _ = discover.discover(synth(plant=0.0, seed=5), placebos=1)
         self.assertLessEqual(len(res["rules"]), 1)

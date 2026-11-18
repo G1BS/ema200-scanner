@@ -116,7 +116,7 @@ def build(data, nifty, ind, live=False, min_bars=300):
             pos = np.array([len(f) - 1]) if ok[-1] else np.array([], int)
         else:
             y10, y20 = (x[f"fw{h}"][sym].reindex(ix) - x[f"mkt{h}"].reindex(ix) for h in (10, 20))
-            ok &= y20.notna().to_numpy() & (np.arange(len(f)) % SAMPLE == hash(sym) % SAMPLE)
+            ok &= y10.notna().to_numpy() & y20.notna().to_numpy() & (np.arange(len(f)) % SAMPLE == hash(sym) % SAMPLE)
             pos = np.flatnonzero(ok)
             f["y10"], f["y20"] = y10.clip(-.4, .4), y20.clip(-.6, .6)
         if not len(pos):
@@ -464,12 +464,15 @@ def main() -> int:
     log.info("data: %d stocks (%.0fs)", len(data), time.time() - t0)
     P = build(data, nifty, scanner.INDUSTRY)
     log.info("panel: %d rows x %d cols (%.0fs)", len(P), P.shape[1], time.time() - t0)
+    if len(data) < 500 or len(P) < 50000:
+        raise RuntimeError(f"too little data: stocks={len(data)} rows={len(P)}")
     res, atoms, models = discover(P)
     asof = str(P["date"].max().date())
     save(res, models)
     ok = scanner.notify(report_html(res, asof))
     f = res["funnel"]
-    scanner.INFO[0] = f"cand={f['cand']} val={f['val']} test={f['test']} placebo={[p['test'] for p in res['placebo']]} rules={len(res['rules'])} {time.time()-t0:.0f}s"
+    scanner.INFO[0] = (f"stk={len(data)} rows={res['rows']} atoms={res['n_atoms']} {P['date'].min().date()} cand={f['cand']} val={f['val']} "
+                       f"test={f['test']} plc={[p['test'] for p in res['placebo']]} rules={len(res['rules'])} {time.time()-t0:.0f}s")
     return 0 if ok else 3
 
 
