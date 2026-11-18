@@ -1,0 +1,32 @@
+# NOTES: project memory (read this first, re-derive nothing)
+Repo G1BS/ema200-scanner (private). NSE scanner on GitHub Actions + Telegram. No secrets in this file.
+
+## Files
+- `scanner.py` daily scan + alert (image + message). `engine.py` features, setups, quality score (shared by live + backtest).
+- `dashboard.py` image. `listen.py` Telegram /scan /status /help listener. `discover.py` pattern-discovery engine. `backtest.py`, `check.py` research tools.
+- Workflows: `scan.yml` (Mon-Fri 17:00 IST), `listen.yml` (every 15 min, 08:30-22:00 IST weekdays), `discover.yml` (Sun 15:30 IST), `backtest.yml` (manual; input `cmd`).
+- State: Actions cache `state/` (shortlist.json, discoveries.json, disc_models.pkl). Never committed.
+
+## Live setups (validated, 5y, ~1,900 NSE stocks, excess vs avg stock, 10d/20d)
+- Cross (EMA-stack break near 200EMA, slope>=-0.5%/20d, upper wick<=.35): in-sample +0.3/+0.5, out-of-sample +0.5/+0.8.
+- Breakout (RS>=80 leader, tight squeeze): IS +0.76/+1.41, OOS +0.88/+0.89. Pullback (RS>=80, near 50EMA): IS +0.36/+0.77, OOS +0.23/+0.53.
+- NO edge: Approach (0-3% under 200EMA), Retest bounce, falling-200EMA reclaim, CUPID V-reclaim (negative). Shown only in a "watch" box.
+- Quality score 0-100 (EMA 20, volume 15, momentum 20, RS 15, price action 15, risk/space 15); alert cutoff 65 (OOS +0.93/+1.02 vs +0.33/+0.60 all).
+- Levels: entry zone, stop = under 10d low / 2xATR (max 8%), T1 2R, T2 3.5R, resistance cap = 40d high.
+- Closer to 200EMA is NOT better (<=5% did worse than 5-12%). Pending, awaiting user OK: "no V-dip" filter (never >5% below 200EMA in last 20d): IS +0.52/+1.14, OOS +0.62/+1.26.
+- All edges are small (about +0.3 to +1pp/10d). Survivorship bias flatters everything; always compare to the average-stock baseline.
+
+## Discovery engine (discover.py)
+Rows = stock-days sampled 1/5, ~90 features (+KMeans clusters, IsolationForest anomaly), target = 10d excess return vs same-day average (entry next open).
+Split 50% discovery / 25% validation / 25% untouched test, 20-day embargo. Mine singles+pairs+parsimonious triples (|t|>=3.5), validate with date-block clustered t + Benjamini-Hochberg q=0.10,
+final judge on test (BH again, net of 0.3% cost). Placebo (returns shuffled within date) must give ~0 survivors. Rules deduped by Jaccard>=0.6; reliability score 0-100.
+Synthetic proof: finds a planted 1.2% pattern, 0 false rules on 6 null seeds; features proven causal (no look-ahead test). Weekly run saves rules; scan.yml shows live matches + avoid-pattern flags.
+
+## Operating (token-saving protocol)
+- Read this file instead of re-explaining. Don't print big tables: use awk to keep only n / x10 / x20 columns. Poll runs with sleeps >=270s, one status call.
+- Dispatch: POST /actions/workflows/<file>/dispatches {"ref":"main"}. Read research output: backtest/check workflows push `report.md` to branch `bt-results`; read via contents API, then delete the branch.
+- Logs are unreachable from the sandbox: failures surface in the step name `diag ...` (rc, stage, note). rc: 0 ok, 3 telegram fail, 5 render fail, 6 photo fail, 7 follow-up msg fail.
+- Gotchas: set git identity before commit; Telegram HTML needs escaped `<`; variant names containing `|` break markdown parsing; private-repo budget 2,000 min/month (listener ~1,250).
+## Status / next
+- Discovery first full run dispatched Nov 17; read its diag + Telegram report. Then monitor scans a few days; offer V-dip filter; optional Cloudflare Worker for instant /scan.
+- User to revoke the GitHub PAT and Telegram bot token pasted in chat (revoked Telegram token breaks alerts: update repo secret).
