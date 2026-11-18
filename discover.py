@@ -338,6 +338,7 @@ def score_rule(m, t_test, decay, per_week):
 
 def discover(P, atoms=None, placebos=PLACEBOS, seed=7, quiet=False):
     """Full study. Returns dict(rules, funnel, placebo)."""
+    P = P[P["y10"].notna() & P["y20"].notna()].reset_index(drop=True)      # a single NaN target poisons every conjunction containing it
     disc, val, test = splits = split_rows(P)
     models = None
     if "cl" not in P.columns:
