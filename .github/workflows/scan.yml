@@ -1,7 +1,7 @@
 name: ema200-scan
 on:
   schedule:
-    - cron: "30 11 * * 1-5"   # 17:00 IST, Mon-Fri (after EOD data settles)
+    - cron: "47 11 * * 1-5"   # 17:17 IST Mon-Fri (off-peak minute: GitHub delays :00/:30 runs by hours)
   workflow_dispatch:
 permissions:
   contents: read

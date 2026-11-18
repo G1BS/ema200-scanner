@@ -386,20 +386,28 @@ def _state():
     return Path(os.getenv("STATE_DIR", "state"))
 
 
-def save(res, models):
+def _names(universe):
+    return ("discoveries.json", "disc_models.pkl") if universe == "all" else (f"discoveries_{universe}.json", f"disc_models_{universe}.pkl")
+
+
+def save(res, models, universe="all"):
     import joblib
-    st = _state()
+    st, (a, b) = _state(), _names(universe)
     st.mkdir(parents=True, exist_ok=True)
-    (st / "discoveries.json").write_text(json.dumps(res, default=float))
-    joblib.dump(models, st / "disc_models.pkl")
+    (st / a).write_text(json.dumps(dict(res, universe=universe), default=float))
+    joblib.dump(models, st / b)
 
 
-def load():
+def load(universe="all"):
     import joblib
+    a, b = _names(universe)
     try:
-        return json.loads((_state() / "discoveries.json").read_text()), joblib.load(_state() / "disc_models.pkl")
+        return json.loads((_state() / a).read_text()), joblib.load(_state() / b)
     except Exception:
         return None, None
+
+
+NEAR = (-0.03, 0.12)       # the 200-EMA agenda universe
 
 
 def rule_mask(L, rule):
@@ -411,21 +419,26 @@ def rule_mask(L, rule):
 
 
 def live_matches(data, nifty, ind):
-    """Evaluate the stored validated rules on today's bar. Returns (long matches df, set of symbols hitting an avoid rule)."""
-    res, models = load()
-    if not res or not res.get("rules"):
+    """Evaluate stored validated rules on today's bar (market-wide rules + rules found inside the near-200EMA universe).
+    Returns (long matches df, set of symbols hitting an avoid rule)."""
+    loaded = [(u, *load(u)) for u in ("all", "near")]
+    loaded = [(u, r, m) for u, r, m in loaded if r and r.get("rules")]
+    if not loaded:
         return pd.DataFrame(), set()
-    L = build(data, nifty, ind, live=True)
-    if L.empty:
+    L0 = build(data, nifty, ind, live=True)
+    if L0.empty:
         return pd.DataFrame(), set()
-    L, _ = add_unsupervised(L, None, models=models)
+    near = L0["dist"].between(*NEAR).to_numpy()
     rows, avoid = [], set()
-    for r in res["rules"]:
-        for s in L["symbol"].to_numpy()[rule_mask(L, r)]:
-            if r["dir"] > 0:
-                rows.append((s, r["score"], r["text"], r["novel"]))
-            else:
-                avoid.add(s)
+    for u, res, models in loaded:
+        L, _ = add_unsupervised(L0.copy(), None, models=models)
+        for r in res["rules"]:
+            mk = rule_mask(L, r) & (near if u == "near" else True)
+            for s in L["symbol"].to_numpy()[mk]:
+                if r["dir"] > 0:
+                    rows.append((s, r["score"], ("[near 200EMA] " if u == "near" else "") + r["text"], r["novel"]))
+                else:
+                    avoid.add(s)
     if not rows:
         return pd.DataFrame(), avoid
     df = pd.DataFrame(rows, columns=["symbol", "score", "text", "novel"])
@@ -436,7 +449,7 @@ def live_matches(data, nifty, ind):
 def report_html(res, asof=""):
     from html import escape
     f, pl = res["funnel"], res["placebo"]
-    out = [f"<b>🔬 Pattern Discovery · {asof}</b>",
+    out = [f"<b>🔬 Pattern Discovery · {asof}{' · near-200EMA stocks only' if res.get('universe') == 'near' else ''}</b>",
            f"Tested {res['n_atoms']} conditions → mined {f['cand']} candidates → {f['val']} held up on validation → <b>{f['test']} confirmed on the untouched test period</b> "
            f"({res['test_period'][0]} to {res['test_period'][1]}).",
            f"Luck check (same process on shuffled returns): {', '.join(str(p['test']) for p in pl)} false confirmations."]
@@ -466,13 +479,16 @@ def main() -> int:
     nifty = scanner.nifty_series(period)
     log.info("data: %d stocks (%.0fs)", len(data), time.time() - t0)
     P = build(data, nifty, scanner.INDUSTRY)
+    universe = os.getenv("DISC_UNIVERSE", "all")
+    if universe == "near":                                  # study only stocks near the 200 EMA (the original agenda)
+        P = P[P["dist"].between(*NEAR)].reset_index(drop=True)
     log.info("panel: %d rows x %d cols (%.0fs)", len(P), P.shape[1], time.time() - t0)
-    if len(data) < 500 or len(P) < 50000:
+    if len(data) < 500 or len(P) < (30000 if universe == "near" else 50000):
         raise RuntimeError(f"too little data: stocks={len(data)} rows={len(P)}")
     res, atoms, models = discover(P)
     asof = str(P["date"].max().date())
     if os.getenv("DISC_SAVE", "1") == "1":
-        save(res, models)
+        save(res, models, universe)
     from collections import Counter
     fc = Counter(a[0] for r in res["rules"] for a in r["atoms"])
     lines = ["# Discovery rules (test period)\n", "themes: " + ", ".join(f"{LABEL.get(k, k)}x{v}" for k, v in fc.most_common(14)), ""]
@@ -482,7 +498,7 @@ def main() -> int:
     open("report.md", "w").write("\n".join(lines))
     ok = scanner.notify(report_html(res, asof)) if os.getenv("DISC_NOTIFY", "1") == "1" else True
     f = res["funnel"]
-    scanner.INFO[0] = (f"stk={len(data)} rows={res['rows']} atoms={res['n_atoms']} {P['date'].min().date()} cand={f['cand']} val={f['val']} "
+    scanner.INFO[0] = (f"{universe} stk={len(data)} rows={res['rows']} atoms={res['n_atoms']} {P['date'].min().date()} cand={f['cand']} val={f['val']} "
                        f"test={f['test']} plc={[p['test'] for p in res['placebo']]} rules={len(res['rules'])} {time.time()-t0:.0f}s")
     return 0 if ok else 3
 

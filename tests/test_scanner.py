@@ -46,6 +46,16 @@ class T(unittest.TestCase):
         f = engine.features(zone_stock()).tail(5)
         self.assertTrue(scanner.PROVEN["Cross"](f).iloc[-1])
 
+    def test_near_200ema_constraint(self):
+        data = universe(INDGN=zone_stock())
+        self.assertIn("INDGN", scanner.scan(data)[0]["symbol"].tolist())
+        old = scanner.NEAR_MAX
+        scanner.NEAR_MAX = 0.001                                           # INDGN sits ~+1.6% above its 200 EMA
+        try:
+            self.assertNotIn("INDGN", scanner.scan(data)[0]["symbol"].tolist())
+        finally:
+            scanner.NEAR_MAX = old
+
     def test_rejections(self):
         for name, d in {"no volume": zone_stock(volm=1.0), "extended": zone_stock(extra=(.02,) * 8),
                         "falling 200EMA": zone_stock(top=160), "below the stack": zone_stock(rally=(.003,) * 3)}.items():

@@ -28,6 +28,7 @@ INDUSTRY: dict = {}      # symbol -> NSE industry (from the index constituent fi
 COLS = ["symbol", "segment", "industry", "setup", "setups", "score", "close", "dist", "rsi", "adx", "vol", "rs", "entry_lo", "entry_hi", "stop", "risk", "t1", "t2", "rr_res", "note"]
 MIN_SCORE = float(os.getenv("MIN_SCORE", 65))              # validated: score >= 65 ranks better out-of-sample
 WATCH_SCORE = float(os.getenv("WATCH_SCORE", 55))
+NEAR_MAX = float(os.getenv("NEAR_MAX", 0.12))               # stay on the agenda: within -3%..+12% of the 200 EMA (validated: edge kept, OOS better)
 MIN_RESIST = 1.0                                           # skip if resistance is < 1R above entry
 PROVEN = {"Cross": lambda f: engine.s1_cross(f, guard=False) & (f["upwick"] <= .35), "Breakout": engine.s4_breakout, "Pullback": engine.s4_pullback}
 UNPROVEN = {"Retest": engine.s3_retest, "Approach": engine.s2_approach}      # backtest: no edge -> watch box only
@@ -230,6 +231,8 @@ def scan(data: dict, seg: dict | None = None, nifty=None):
         if not hit:
             continue
         x = t.iloc[-1]
+        if not -0.03 <= float(x["dist"]) <= NEAR_MAX:
+            continue                                                     # not near the 200 EMA
         setup = hit[0]
         lv = levels(x, setup)
         if setup in PROVEN and lv["rr_res"] < MIN_RESIST:

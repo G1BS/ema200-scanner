@@ -1,7 +1,7 @@
 name: discover
 on:
   schedule:
-    - cron: "0 10 * * 0"        # Sundays 15:30 IST, after the week's data is final
+    - cron: "13 10 * * 0"        # Sundays ~15:43 IST (off-peak minute)
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,7 +21,7 @@ jobs:
           key: shortlist-${{ github.run_id }}
           restore-keys: shortlist-
       - id: disc
-        run: python discover.py
+        run: python discover.py && DISC_UNIVERSE=near python discover.py
         continue-on-error: true
         env:
           TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}

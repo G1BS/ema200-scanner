@@ -1,7 +1,7 @@
 name: listen
 on:
   schedule:
-    - cron: "*/15 3-16 * * 1-5"   # every 15 min, 08:30-22:00 IST, Mon-Fri (fits the 2,000 free minutes of a private repo)
+    - cron: "7,22,37,52 3-16 * * 1-5"   # every 15 min, 08:30-22:00 IST weekdays, off-peak minutes
   workflow_dispatch:
 permissions:
   actions: write

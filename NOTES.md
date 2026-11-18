@@ -27,6 +27,11 @@ Synthetic proof: finds a planted 1.2% pattern, 0 false rules on 6 null seeds; fe
 - Not 200EMA-driven. Edges are broad tilts (hundreds of matches/wk), small after 0.3% cost. `month` atoms removed (too few independent months). Survivorship bias still flatters dip/rebound patterns.
 - Live: matches ranked by number of agreeing rules, then score.
 
+### Proximity decision (Nov 18)
+- Backtest: 74% of old SET signals were >12% above 200EMA (96% of Breakouts >20%). Constraint dist -3%..+12% + score>=65: IS +0.26/+0.77, OOS +1.22/+1.44 (vs all: +0.44/+0.97, +0.95/+1.07). Scanner now enforces NEAR_MAX=12%. Discovery also runs inside the near-200EMA universe (discoveries_near.json).
+- GitHub cron at :00/:15/:30/:45 was delayed up to 9h (alerts at 1-2 AM IST, listener ran 2x/day). Moved to off-peak minutes (scan 47 11, listen 7,22,37,52). If still unreliable: Cloudflare Worker webhook for instant /scan, or public repo for a long-poll listener.
+- All analysis uses DAILY candles (yfinance interval=1d); "weekly" only refers to how often discovery re-learns.
+
 ## Operating (token-saving protocol)
 - Read this file instead of re-explaining. Don't print big tables: use awk to keep only n / x10 / x20 columns. Poll runs with sleeps >=270s, one status call.
 - Dispatch: POST /actions/workflows/<file>/dispatches {"ref":"main"}. Read research output: backtest/check workflows push `report.md` to branch `bt-results`; read via contents API, then delete the branch.
