@@ -193,7 +193,9 @@ def make_atoms(P, disc):
         vals = np.unique(col[disc & ~np.isnan(col)])
         if len(vals) <= 2:
             atoms.append((c, "==", 1.0)) if len(vals) == 2 else None
-        elif c in ("dow", "month", "cl"):
+        elif c == "month":
+            continue                                    # too few independent occurrences in a 6y sample to judge
+        elif c in ("dow", "cl"):
             atoms += [(c, "==", float(v)) for v in vals]
         else:
             q = np.nanquantile(col[disc], [.10, .25, .75, .90])
@@ -428,7 +430,7 @@ def live_matches(data, nifty, ind):
         return pd.DataFrame(), avoid
     df = pd.DataFrame(rows, columns=["symbol", "score", "text", "novel"])
     g = df.sort_values("score", ascending=False).groupby("symbol").agg(n_rules=("score", "size"), score=("score", "max"), text=("text", "first"), novel=("novel", "max"))
-    return g.reset_index().sort_values(["score", "n_rules"], ascending=False).reset_index(drop=True), avoid
+    return g.reset_index().sort_values(["n_rules", "score"], ascending=False).reset_index(drop=True), avoid     # confluence first
 
 
 def report_html(res, asof=""):

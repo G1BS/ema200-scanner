@@ -22,6 +22,11 @@ Split 50% discovery / 25% validation / 25% untouched test, 20-day embargo. Mine 
 final judge on test (BH again, net of 0.3% cost). Placebo (returns shuffled within date) must give ~0 survivors. Rules deduped by Jaccard>=0.6; reliability score 0-100.
 Synthetic proof: finds a planted 1.2% pattern, 0 false rules on 6 null seeds; features proven causal (no look-ahead test). Weekly run saves rules; scan.yml shows live matches + avoid-pattern flags.
 
+### First full discovery (Nov 17, 2,404 stocks, 6y): 903 candidates -> 232 validated -> 58 confirmed on test, placebo 0/0, 43 deduped rules
+- Themes (~3 independent ideas): (1) laggard vs industry peers 5d (<= -2.8%) while stock RS>=75 / ADX>=33 / strong sector: +0.7 to +0.9%/10d, 4/4 test quarters; (2) sector RS>=78 persistence +0.4 to +0.6%; (3) steady leaders: tight BB width near 52w high, 21EMA rising, no dip below 200EMA in 120d.
+- Not 200EMA-driven. Edges are broad tilts (hundreds of matches/wk), small after 0.3% cost. `month` atoms removed (too few independent months). Survivorship bias still flatters dip/rebound patterns.
+- Live: matches ranked by number of agreeing rules, then score.
+
 ## Operating (token-saving protocol)
 - Read this file instead of re-explaining. Don't print big tables: use awk to keep only n / x10 / x20 columns. Poll runs with sleeps >=270s, one status call.
 - Dispatch: POST /actions/workflows/<file>/dispatches {"ref":"main"}. Read research output: backtest/check workflows push `report.md` to branch `bt-results`; read via contents API, then delete the branch.
