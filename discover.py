@@ -469,8 +469,16 @@ def main() -> int:
         raise RuntimeError(f"too little data: stocks={len(data)} rows={len(P)}")
     res, atoms, models = discover(P)
     asof = str(P["date"].max().date())
-    save(res, models)
-    ok = scanner.notify(report_html(res, asof))
+    if os.getenv("DISC_SAVE", "1") == "1":
+        save(res, models)
+    from collections import Counter
+    fc = Counter(a[0] for r in res["rules"] for a in r["atoms"])
+    lines = ["# Discovery rules (test period)\n", "themes: " + ", ".join(f"{LABEL.get(k, k)}x{v}" for k, v in fc.most_common(14)), ""]
+    for i, r in enumerate(res["rules"][:30], 1):
+        lines.append(f"{i}. d{r['dir']:+d} s{r['score']:g} x10 {r['x10']*100:+.2f}% x20 {r['x20']*100:+.2f}% t{r['t_test']:.1f} n{r['n']} q+{r['quarters_pos']*100:.0f}% "
+                     f"{'NEW' if r['novel'] else 'known'} {r['per_week']:g}/wk | {r['text'][:170]}")
+    open("report.md", "w").write("\n".join(lines))
+    ok = scanner.notify(report_html(res, asof)) if os.getenv("DISC_NOTIFY", "1") == "1" else True
     f = res["funnel"]
     scanner.INFO[0] = (f"stk={len(data)} rows={res['rows']} atoms={res['n_atoms']} {P['date'].min().date()} cand={f['cand']} val={f['val']} "
                        f"test={f['test']} plc={[p['test'] for p in res['placebo']]} rules={len(res['rules'])} {time.time()-t0:.0f}s")
