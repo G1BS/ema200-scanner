@@ -17,7 +17,7 @@ def why(f):
 
 def main(syms):
     data = scanner.download(scanner.load_universe())
-    for s in syms:                                       # ETFs etc. outside the equity list
+    for s in [x.split(":")[0] for x in syms]:            # ETFs etc. outside the equity list
         if s not in data:
             data.update(scanner.download([s]))
     seg, _ = scanner.load_segments()
@@ -25,7 +25,11 @@ def main(syms):
     closes = pd.DataFrame({s: d["Close"] for s, d in data.items() if len(d) >= scanner.MIN_BARS})
     rs, _r = engine.rs_panel(closes)
     secp = engine.sector_panel(closes, scanner.INDUSTRY) if scanner.INDUSTRY else None
-    rows = []
+    rows, days, win = [], [], {}
+    for a in syms:
+        n_, *w_ = a.split(":")
+        win[n_] = w_ if w_ else None
+    syms = list(win)
     for s in syms:
         d = data.get(s)
         if d is None or len(d) < 300:
@@ -38,10 +42,19 @@ def main(syms):
         x = t.iloc[-1]
         hit = [k for k, fn in ALL.items() if bool(fn(t).iloc[-1])]
         liq = float((d["Close"] * d["Volume"]).tail(20).mean()) >= scanner.MIN_AVG_VALUE
+        if win.get(s):
+            fl = {k: fn(f) for k, fn in ALL.items()}
+            q = engine.quality(f)
+            for dt_ in f.loc[win[s][0]:win[s][1]].index:
+                m = [k for k in fl if bool(fl[k].loc[dt_])]
+                if m:
+                    r_ = f.loc[dt_]
+                    days.append(f"| {s} | {dt_.date()} | {','.join(m)} | {r_.dist*100:+.1f}% | {q.loc[dt_]:.0f} | {r_.rsi:.0f} | {r_.vol3:.1f}x |")
         rows.append(f"| {s} | {','.join(hit) or '-'} | {engine.quality(t.tail(1)).iloc[0]:.0f} | {x.dist*100:+.1f}% | {x.rsi:.0f} | {x.adx:.0f} | {x.vol3:.1f}x | "
                     f"{x.rs:.0f} | {x.slope200*100:+.1f}% | {'Y' if liq else 'N'} | {why(f) if 'Cross' not in hit else '-'} |")
     out = ["# Replay (last bar)\n", "| Symbol | Setups matched | Score | vs 200EMA | RSI | ADX | Vol3 | RS | 200 slope | Liquid | Cross rule fails on |",
            "|---|---|---|---|---|---|---|---|---|---|---|"] + rows
+    out += ["", "## Days each setup fired inside the window", "| Symbol | Date | Setups | vs 200EMA | Score | RSI | Vol3 |", "|---|---|---|---|---|---|---|"] + days
     open("report.md", "w").write("\n".join(out))
     print("\n".join(out))
 
