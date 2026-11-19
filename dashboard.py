@@ -21,15 +21,15 @@ def _box(ax, x, y, w, h, fc=CARD, r=0.07):
 
 
 def _pulse(ax, stats, y):
-    ax.text(0.2, y + 0.28, "200 EMA Setup Radar", size=15, weight="bold", color=TXT, va="center")
+    ax.text(0.2, y + 0.28, "200 EMA Zone Radar", size=15, weight="bold", color=TXT, va="center")
     ax.text(W - 0.2, y + 0.22, f"NSE · {stats.get('asof', '')}", size=7.5, color=MUTED, va="center", ha="right")
-    ax.text(W - 0.2, y + 0.42, "200 EMA setups ranked by quality", size=6, color=MUTED, va="center", ha="right")
+    ax.text(W - 0.2, y + 0.42, "near · crossing · bouncing off the 200 EMA", size=6, color=MUTED, va="center", ha="right")
     b, nf = stats.get("breadth"), stats.get("nifty")
     bc = MUTED if b is None else UP if b >= 0.5 else WARN if b >= 0.35 else DOWN
     nc = MUTED if nf is None else UP if nf >= 0 else DOWN
     tiles = [("BREADTH", "n/a" if b is None else f"{b*100:.0f}%", "stocks above 200 EMA", bc),
              ("NIFTY 50", "n/a" if nf is None else f"{nf*100:+.1f}%", "vs its 200 EMA", nc),
-             ("BEST SETUPS", f"{stats.get('n_best', 0)}", f"+{stats.get('n_watch', 0)} on watch", BLUE),
+             ("IN THE ZONE", f"{stats.get('n_best', 0)}", f"{stats.get('n_a', 0)} A-grade", BLUE),
              ("SCANNED", f"{stats.get('scanned', 0)}", "liquid NSE stocks", TXT)]
     tw = (W - 2 * MARGIN - 3 * 0.1) / 4
     ty = y + 0.65
@@ -62,10 +62,11 @@ def _card(ax, y, title, sub, df, series, stats_fun=''):
     for i, r in enumerate(df.itertuples()):
         cy = y + HEAD + COLH + i * ROWH + ROWH / 2
         x0 = MARGIN
-        ax.add_patch(Circle((x0 + 0.27, cy), 0.15, fc=rs_color(r.score), ec="none"))
+        ax.add_patch(Circle((x0 + 0.27, cy), 0.15, fc={"A": UP, "B": WARN}.get(getattr(r, "grade", "A"), "#6b7785"), ec="none"))
         ax.text(x0 + 0.27, cy, f"{r.score:.0f}", size=6.3, weight="bold", color=BG, ha="center", va="center")
         ax.text(x0 + 0.5, cy - 0.12, r.symbol[:10], size=8.2, weight="bold", color=TXT, va="center")
-        ax.text(x0 + 0.5, cy + 0.04, r.setup + (f" · {r.note}" if r.note else ""), size=4.5, color=MUTED, va="center")
+        kind = {"Cross": "Crossing", "Breakout": "Trend breakout", "Pullback": "Trend pullback", "Retest": "Bounce", "Approach": "Approaching"}.get(r.setup, r.setup)
+        ax.text(x0 + 0.5, cy + 0.04, f"{kind} · grade {getattr(r, 'grade', 'A')} · {r.dist:+.1f}% vs 200EMA", size=4.5, color=MUTED, va="center")
         ax.text(x0 + 0.5, cy + 0.19, f"{r.segment} · {getattr(r, 'sector', '')}"[:34] if getattr(r, "sector", "") else r.segment[:34], size=4.3, color=MUTED, va="center")
         s = series[r.symbol]
         lo, hi = min(s[k].min() for k in ("c", "e21", "e50", "e200")), max(s[k].max() for k in ("c", "e21", "e50", "e200"))
@@ -91,13 +92,13 @@ def render_all(best, watch, series, stats):
     y = _pulse(ax, stats, 0.15) + 0.15
     f = stats.get("funnel")
     fun = f"{f['match']} setups matched → {f['near']} near the 200 EMA → {f['room']} with room → {f['A']} scored ≥65" if f else ""
-    y = _card(ax, y, "Best opportunities (A-grade)", "ranked by quality score (circle, 0-100)", best, series, fun)
+    y = _card(ax, y, "Stocks in the 200 EMA zone", "A/B = backtested edge · C = thesis only · circle = score", best, series, fun)
     if len(watch):
         y = _card(ax, y, "B-grade & watch", "B = valid setup, lower score · Approach/Retest = no proven edge", watch, series)
     ly = h - 0.38
     ax.text(0.2, ly, "Lines: price (white) · 21 EMA (orange) · 50 EMA (green) · 200 EMA (red).  Stop: under 10-day low / 2x ATR (max 8%).  T1 = 2R, T2 = 3.5R.",
             size=5.1, color=MUTED, va="center")
-    ax.text(0.2, ly + 0.17, "R:R 'cap' = nearest resistance (40-day high) limits the reward.  Entry zone = do not chase above it.", size=5.1, color=MUTED, va="center")
+    ax.text(0.2, ly + 0.17, "Circle colour: A green, B amber, C grey (no proven edge).  R:R 'cap' = nearest resistance limits the reward.  Entry zone = do not chase above it.", size=5.1, color=MUTED, va="center")
     buf = io.BytesIO()
     fig.savefig(buf, format="png", facecolor=BG)
     plt.close(fig)

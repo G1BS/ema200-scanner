@@ -250,10 +250,10 @@ def scan(data: dict, seg: dict | None = None, nifty=None):
                      "rs": int(round(x["rs"])) if x["rs"] == x["rs"] else 0, "note": "", **{k: round(v, 2) for k, v in lv.items()}})
     df = pd.DataFrame(rows, columns=COLS)
     prov = df["setup"].isin(PROVEN)
-    df["grade"] = np.where(~prov, "U", np.where(df["score"] >= MIN_SCORE, "A", "B"))
+    df["grade"] = np.where(~prov, "C", np.where(df["score"] >= MIN_SCORE, "A", "B"))
     best = df[df["grade"] == "A"].sort_values("score", ascending=False).reset_index(drop=True)
     b = df[df["grade"] == "B"].sort_values("score", ascending=False).head(B_CAP)
-    u = df[(df["grade"] == "U") & (df["score"] >= WATCH_SCORE)].sort_values("score", ascending=False).head(3)
+    u = df[(df["grade"] == "C") & (df["score"] >= WATCH_SCORE)].sort_values("score", ascending=False).head(4)
     watch = pd.concat([b, u]).reset_index(drop=True)
     fun.update(scanned=n, A=len(best), B=int((df["grade"] == "B").sum()))
     stats = {"breadth": float(above.mean()) if len(above) else None, "scanned": n, "asof": latest.date(), "n_best": len(best), "n_watch": len(watch), "funnel": fun}
@@ -327,32 +327,36 @@ def funnel_text(f: dict | None) -> str:
             f"{f['room']} with room to resistance → {f['A']} scored ≥{MIN_SCORE:g} (A-grade), {f['B']} B-grade")
 
 
-def build_alert(best: pd.DataFrame, watch: pd.DataFrame, base: dict, failed: list[str] | None = None, total: int | None = None,
+TYPE = {"Cross": "Crossing", "Breakout": "Trend breakout", "Pullback": "Trend pullback", "Retest": "Bounce", "Approach": "Approaching"}
+ICON = {"Cross": "✅", "Breakout": "📈", "Pullback": "📈", "Retest": "🔄", "Approach": "⏳"}
+
+
+def build_alert(zone: pd.DataFrame, watch=None, base: dict | None = None, failed: list[str] | None = None, total=None,
                 disc: pd.DataFrame | None = None, funnel: dict | None = None) -> str:
+    """One list of stocks in the 200 EMA zone (crossing / bouncing / approaching / trend above it), graded by backtest evidence."""
     link = lambda s: f'<a href="https://www.tradingview.com/chart/?symbol=NSE%3A{_tv(s)}">{escape(s)}</a>'
+    base = base or {}
     b = base.get("best")
-    names = best["symbol"].tolist() if len(best) else []
-    out, add = [f"<b>🎯 Best opportunities · {total if total is not None else len(names)}</b> (ranked by setup quality, 0-100)"], []
-    for r in best.itertuples():
+    names = zone["symbol"].tolist() if len(zone) else []
+    n_a = int((zone["grade"] == "A").sum()) if len(zone) and "grade" in zone else 0
+    out, add = [f"<b>🎯 200 EMA zone · {len(names)} stocks</b> · {n_a} A-grade", "<i>A/B = setup type with backtested edge · C = thesis only, no proven edge</i>"], []
+    for r in zone.itertuples():
         new = b is None or r.symbol not in b
         if new:
             add.append(r.symbol)
-        out.append(f"{'🆕' if new else '✅'} {link(r.symbol)} · <b>{r.setup}</b> · score {r.score:g}\n"
+        g = getattr(r, "grade", "A")
+        out.append(f"{'🆕 ' if new else ''}{ICON.get(r.setup, '•')} {link(r.symbol)} · <b>{TYPE.get(r.setup, r.setup)}</b> · grade {g} · score {r.score:g} · {getattr(r, 'dist', 0):+.1f}% vs 200EMA\n"
                    f"   entry {px(r.entry_lo)}-{px(r.entry_hi)} · stop {px(r.stop)} (−{r.risk:.1f}%) · T1 {px(r.t1)} · T2 {px(r.t2)} · R:R 1:2 / 1:3.5"
                    + (f" · resistance caps at {r.rr_res:.1f}R" if r.rr_res < 2 else "") + f"\n   {r.note}")
     if not names:
-        out.append("none today (strict A-grade filter; see B-grade below)" if len(watch) else "none today")
+        out.append("none today")
     gone = [s for s in (b or []) if s not in names]
     if gone:
         out.append("➖ Dropped: " + ", ".join(escape(s) for s in gone))
-    if len(watch):
-        out.append("\n<b>🟡 B-grade & watch</b> (B = valid setup, lower score, still positive edge; U = no proven edge)")
-        for r in watch.head(8).itertuples():
-            out.append(f"{link(r.symbol)} · {getattr(r, 'grade', 'U')} {r.setup} · score {r.score:g} · entry {px(r.entry_lo)}-{px(r.entry_hi)} · stop {px(r.stop)} (−{r.risk:.1f}%) · T1 {px(r.t1)}\n   {r.note}")
     if disc is not None and len(disc):
-        out.append(f"\n<b>🧪 Discovery engine · {len(disc)} stocks match patterns that passed validation</b>")
+        out.append(f"\n<b>🧪 Discovery engine · {len(disc)} stocks match validated patterns</b>")
         for r in disc.head(6).itertuples():
-            out.append(f"{link(r.symbol)} · score {r.score:g}{' · 🆕' if r.novel else ''}{f' · {r.n_rules} rules' if r.n_rules > 1 else ''}\n   {escape(r.text[:140])}")
+            out.append(f"{link(r.symbol)} · score {r.score:g} · {r.n_rules} rules\n   {escape(r.text[:140])}")
     if add:
         out.append("\nAdd new to TradingView (tap to copy):\n<code>" + ",".join("NSE:" + _tv(s) for s in add) + "</code>")
     if failed:
@@ -434,6 +438,9 @@ def main() -> int:
         if len(df):
             df["note"] = [make_note(r, dl) + (" · ⚠️ avoid-pattern" if r.symbol in avoid else "")
                           + (f" · 🧪 {int(nr[r.symbol])} validated patterns" if r.symbol in nr else "") for r in df.itertuples()]
+    stats["n_a"] = len(best)
+    zone = pd.concat([best, watch]).reset_index(drop=True)          # A first, then B, then C (thesis only)
+    stats["n_best"], stats["n_watch"] = len(zone), 0
     asof = stats["asof"]
     stats["nifty"] = nifty_vs_ema(nifty)
     summary = os.getenv("GITHUB_STEP_SUMMARY")
@@ -441,7 +448,7 @@ def main() -> int:
         with open(summary, "a") as f:
             f.write(f"### {asof}: {total} best opportunities, {len(watch)} watch ({stats['scanned']} scanned)\n\n"
                     "| Symbol | Setup | Score | Close | Entry | Stop | T1 | T2 | Note |\n|---|---|---|---|---|---|---|---|---|\n")
-            for r in pd.concat([best, watch]).itertuples():
+            for r in zone.itertuples():
                 f.write(f"| {r.symbol} | {r.setups} | {r.score} | {r.close} | {r.entry_lo}-{r.entry_hi} | {r.stop} | {r.t1} | {r.t2} | {r.note} |\n")
     log.info("%d best, %d watch as of %s", total, len(watch), asof)
 
@@ -449,15 +456,14 @@ def main() -> int:
     pngs = None
     try:
         import dashboard
-        syms = list(best["symbol"]) + list(watch["symbol"])
-        pngs = dashboard.render_all(best, watch, spark(data, syms), stats)
+        pngs = dashboard.render_all(zone, pd.DataFrame(columns=COLS), spark(data, list(zone["symbol"])), stats)
     except Exception as e:
         NOTE[0] = f"render {type(e).__name__}: {str(e)[:80]}"
         log.exception("render failed")
     STAGE[0] = "notify"
-    base = load_baseline(asof, {"best": best["symbol"].tolist()})
-    msg = build_alert(best, watch, base, failed, total, disc if os.getenv("SHOW_DISCOVERY") == "1" else None, stats.get("funnel"))
-    cap = f"200 EMA Setup Radar · {asof} · {total} best · {len(watch)} watch"
+    base = load_baseline(asof, {"best": zone["symbol"].tolist()})
+    msg = build_alert(zone, None, base, failed, total, disc if os.getenv("SHOW_DISCOVERY") == "1" else None, stats.get("funnel"))
+    cap = f"200 EMA Zone Radar · {asof} · {len(zone)} stocks ({len(best)} A-grade)"
     if pngs and notify_photo(pngs[0], cap):
         return 7 if not notify(msg) else 4 if failed else 0
     ok = notify(msg)                                  # text fallback keeps the alert flowing

@@ -72,7 +72,7 @@ class T(unittest.TestCase):
         self.assertTrue(0 <= st["breadth"] <= 1 and st["n_best"] == len(best))
         f = st["funnel"]
         self.assertTrue(f["match"] >= f["near"] >= f["room"] >= f["A"] >= 1 and f["scanned"] == st["scanned"])
-        self.assertIn("Funnel:", scanner.build_alert(best, watch, {"best": None}, funnel=f))
+        self.assertIn("Funnel:", scanner.build_alert(best, None, {"best": None}, funnel=f))
 
     def test_b_grade_fills_empty_days(self):
         data = universe(A=zone_stock())
@@ -129,7 +129,7 @@ class T(unittest.TestCase):
         self.assertTrue(df.loc["C", "fund_ok"]); self.assertIsNone(df.loc["D", "fund_ok"])
 
     def _frame(self, rows):
-        base = {"setup": "Cross", "score": 80., "entry_lo": 100., "entry_hi": 101., "stop": 95., "risk": 5., "t1": 110., "t2": 118., "rr_res": 99., "note": "RSI 60", "segment": "Mid"}
+        base = {"setup": "Cross", "grade": "A", "dist": 1.6, "score": 80., "entry_lo": 100., "entry_hi": 101., "stop": 95., "risk": 5., "t1": 110., "t2": 118., "rr_res": 99., "note": "RSI 60", "segment": "Mid"}
         return pd.DataFrame([{**base, **r} for r in rows])
 
     def test_state_and_alert(self):
@@ -137,14 +137,13 @@ class T(unittest.TestCase):
         self.assertEqual(scanner.load_baseline("2026-11-12", {"best": ["A", "X"]}), {"best": None})
         self.assertEqual(scanner.load_baseline("2026-11-13", {"best": ["A", "M&M"]}), {"best": ["A", "X"]})
         base = scanner.load_baseline("2026-11-13", {"best": ["A", "M&M"]})
-        best = self._frame([{"symbol": "A"}, {"symbol": "M&M", "rr_res": 1.4, "t1": 1500.4}])
-        watch = self._frame([{"symbol": "W", "setup": "Approach", "score": 60.}])
-        msg = scanner.build_alert(best, watch, base, total=9)
-        for part in ("Best opportunities · 9", "Dropped: X", "NSE:M_M", "symbol=NSE%3AM_M", "caps at 1.4R", "B-grade", "Approach", "entry 100.0-101.0", "T1 1,500"):
+        zone = self._frame([{"symbol": "A"}, {"symbol": "M&M", "rr_res": 1.4, "t1": 1500.4}, {"symbol": "W", "setup": "Retest", "grade": "C", "score": 52.}])
+        msg = scanner.build_alert(zone, None, base)
+        for part in ("200 EMA zone · 3 stocks</b> · 2 A-grade", "Dropped: X", "NSE:M_M,NSE:W", "symbol=NSE%3AM_M", "caps at 1.4R", "Crossing", "Bounce", "grade C", "+1.6% vs 200EMA", "T1 1,500"):
             self.assertIn(part, msg)
-        self.assertEqual(msg.count("🆕"), 1); self.assertEqual(msg.count("✅"), 1)
+        self.assertEqual(msg.count("🆕"), 2)
         self.assertNotIn("<", re.sub(r"</?(b|a|i|code)( [^>]*)?>", "", msg)); self.assertLess(len(msg), 4000)
-        self.assertIn("none today", scanner.build_alert(pd.DataFrame(columns=scanner.COLS), pd.DataFrame(columns=scanner.COLS), {"best": None}))
+        self.assertIn("none today", scanner.build_alert(pd.DataFrame(columns=scanner.COLS), None, {"best": None}))
 
     def test_render_png(self):
         data = universe(INDGN=zone_stock(), B2=zone_stock(seed=4))
@@ -154,8 +153,8 @@ class T(unittest.TestCase):
         syms = list(best["symbol"])
         png = dashboard.render_all(best, pd.DataFrame(columns=scanner.COLS), scanner.spark(data, syms), st)
         self.assertTrue(len(png) == 1 and png[0][:4] == b"\x89PNG")
-        w = self._frame([{"symbol": syms[0], "setup": "Retest"}])
-        self.assertEqual(dashboard.render_all(pd.DataFrame(columns=scanner.COLS), w, scanner.spark(data, syms), {})[0][:4], b"\x89PNG")
+        w = self._frame([{"symbol": syms[0], "setup": "Retest", "grade": "C"}])
+        self.assertEqual(dashboard.render_all(w, pd.DataFrame(columns=scanner.COLS), scanner.spark(data, syms), {"n_best": 1, "n_a": 0})[0][:4], b"\x89PNG")
 
     def test_empty_and_helpers(self):
         b, w, st = scanner.scan({})
