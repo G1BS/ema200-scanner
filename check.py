@@ -46,6 +46,9 @@ def main(syms):
             fl = {k: fn(f) for k, fn in ALL.items()}
             q = engine.quality(f)
             for dt_ in f.loc[win[s][0]:win[s][1]].index:
+                r2 = f.loc[:dt_].tail(1)
+                x_ = r2.iloc[-1]
+                days.append(f"| {s} | {dt_.date()} | why-not-Cross | {x_.dist*100:+.1f}% | tangle {x_.clust_pre*100:.1f}% stack {int(x_.astack)} 21>50 {int(x_.a2150)} vol {x_.vol3:.1f} rsi {x_.rsi:.0f} slope {x_.slope200*100:+.1f}% wick {x_.upwick:.2f} | fails: {why(r2)} |")
                 m = [k for k in fl if bool(fl[k].loc[dt_])]
                 if m:
                     r_ = f.loc[dt_]
