@@ -12,16 +12,23 @@ PERIOD = os.getenv("BT_PERIOD", "5y")
 HOLD = (5, 10, 20)
 
 E = engine
-s1 = lambda f: E.s1_cross(f, guard=False) & (f["upwick"] <= .35)
-brk, pul = E.s4_breakout, E.s4_pullback
-near = lambda f, hi: (f["dist"] <= hi) & (f["dist"] >= -.03)
+W = lambda f: f["upwick"] <= .35
+def Z(**kw):
+    p = {**E.ZP, "rsi": (50, 80), **kw}
+    return lambda f: E.zone(f, p) & W(f)
 VARIANTS = {
-    "Cross (near 200EMA by design)": s1,
-    "Breakout all": brk, "Breakout dist<=12%": lambda f: brk(f) & near(f, .12), "Breakout dist<=20%": lambda f: brk(f) & near(f, .20), "Breakout dist>20%": lambda f: brk(f) & (f["dist"] > .20),
-    "Pullback all": pul, "Pullback dist<=12%": lambda f: pul(f) & near(f, .12), "Pullback dist<=20%": lambda f: pul(f) & near(f, .20), "Pullback dist>20%": lambda f: pul(f) & (f["dist"] > .20),
-    "SET all (Cross+Breakout+Pullback)": lambda f: s1(f) | brk(f) | pul(f),
-    "SET near200 (dist<=12%)": lambda f: (s1(f) | brk(f) | pul(f)) & near(f, .12),
-    "SET near200 (dist<=20%)": lambda f: (s1(f) | brk(f) | pul(f)) & near(f, .20),
+    "R0 current Cross (21>50 within 10d, slope>=-0.5%)": Z(),
+    "R1 no 21>50 rule, slope>=-0.5%": Z(xage=9999),
+    "R2 no 21>50 rule, slope>=-1.2%": Z(xage=9999, slope=-.012),
+    "R3 no 21>50 rule, slope>=-1.5%": Z(xage=9999, slope=-.015),
+    "R4 = R2 + RS>=30": lambda f: Z(xage=9999, slope=-.012)(f) & (f["rs"] >= 30),
+    "R5 = R2 + RS>=50": lambda f: Z(xage=9999, slope=-.012)(f) & (f["rs"] >= 50),
+    "R6 = R2 + vol>=2x": Z(xage=9999, slope=-.012, vol=2.0),
+    "R7 = R2, age<=3": Z(xage=9999, slope=-.012, age=3),
+    "R8 = R2, tangle<=3%": Z(xage=9999, slope=-.012, clust=.03),
+    "R9 = R2, tangle<=6%": Z(xage=9999, slope=-.012, clust=.06),
+    "R10 = R2 + 21EMA rising": lambda f: Z(xage=9999, slope=-.012)(f) & f["e21up"],
+    "R11 = R2, dist<=8%": Z(xage=9999, slope=-.012, hi=.08),
 }
 STOP, TGT, MAXH = 0.05, 0.10, 20
 BUCKET_FEATURES = ["clust_pre", "astack", "dist", "vol3", "rsi", "rs", "rs_chg", "bbw_pct", "slope200", "below120", "hi52", "mom20", "mom60", "ud", "atrp", "clv"]
@@ -143,9 +150,6 @@ def main() -> int:
     log.info("industries mapped: %d", len(scanner.INDUSTRY))
     t, s = run(data, nifty(PERIOD))
     extra = []
-    for base in ("SET all (Cross+Breakout+Pullback)", "SET near200 (dist<=12%)", "SET near200 (dist<=20%)"):
-        a_ = t[t["variant"] == base]
-        extra += [a_[a_["score"] >= th].assign(variant=f"{base} & score>={th}") for th in (60, 65, 70)]
     t = pd.concat([t] + extra, ignore_index=True)
     s["date"] = s.index
     # excess returns vs same-day average eligible stock (removes the market regime)
