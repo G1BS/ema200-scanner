@@ -241,6 +241,11 @@ def s4_pullback(f):               # 4b. trend continuation: dip to the 50 EMA in
     return ((f["rs"] >= 80) & (f["slope200"] > 0) & ((f["close"] / f["ema50"] - 1).abs() <= .03) & f["rsi"].between(40, 55))
 
 
+def s1_early(f):                  # 1c. CDSL/360ONE type: tangled EMAs, price breaks the stack on 2x volume, 21 EMA not yet above 50, 200 slope >= -1.2%
+    s = zone(f, {**ZP, "rsi": (50, 80), "xage": 9999, "slope": -.012, "vol": 2.0}) & (f["upwick"] <= .35)
+    return s & ~s1_cross(f, guard=False)
+
+
 SETUPS = {"1 Fresh cross": s1_cross, "1b Falling-200 reclaim": s1_falling, "2 Approaching": s2_approach,
           "3 Retest bounce": s3_retest, "4a Breakout continuation": s4_breakout, "4b Pullback continuation": s4_pullback}
 

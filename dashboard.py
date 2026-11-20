@@ -65,7 +65,7 @@ def _card(ax, y, title, sub, df, series, stats_fun=''):
         ax.add_patch(Circle((x0 + 0.27, cy), 0.15, fc={"A": UP, "B": WARN}.get(getattr(r, "grade", "A"), "#6b7785"), ec="none"))
         ax.text(x0 + 0.27, cy, f"{r.score:.0f}", size=6.3, weight="bold", color=BG, ha="center", va="center")
         ax.text(x0 + 0.5, cy - 0.12, r.symbol[:10], size=8.2, weight="bold", color=TXT, va="center")
-        kind = {"Cross": "Crossing", "Breakout": "Trend breakout", "Pullback": "Trend pullback", "Retest": "Bounce", "Approach": "Approaching"}.get(r.setup, r.setup)
+        kind = {"Cross": "Crossing", "CrossEarly": "Crossing (early)", "Breakout": "Trend breakout", "Pullback": "Trend pullback", "Retest": "Bounce", "Approach": "Approaching"}.get(r.setup, r.setup)
         ax.text(x0 + 0.5, cy + 0.04, f"{kind} · grade {getattr(r, 'grade', 'A')} · {r.dist:+.1f}% vs 200EMA", size=4.5, color=MUTED, va="center")
         ax.text(x0 + 0.5, cy + 0.19, f"{r.segment} · {getattr(r, 'sector', '')}"[:34] if getattr(r, "sector", "") else r.segment[:34], size=4.3, color=MUTED, va="center")
         s = series[r.symbol]

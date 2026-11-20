@@ -56,6 +56,13 @@ class T(unittest.TestCase):
         finally:
             scanner.NEAR_MAX = old
 
+    def test_early_crossing_catches_what_strict_misses(self):
+        f = engine.features(zone_stock()).tail(5).copy()
+        self.assertTrue(engine.s1_cross(f, guard=False).iloc[-1] and not engine.s1_early(f).iloc[-1])   # strict has priority
+        g = f.copy(); g["a2150"] = 99; g["slope200"] = -.009                                              # CDSL/360ONE: 21 EMA not yet above 50, gently falling 200
+        self.assertFalse(engine.s1_cross(g, guard=False).iloc[-1]); self.assertTrue(engine.s1_early(g).iloc[-1])
+        g["vol3"] = 1.6; self.assertFalse(engine.s1_early(g).iloc[-1])                                    # needs 2x volume
+
     def test_rejections(self):
         for name, d in {"no volume": zone_stock(volm=1.0), "extended": zone_stock(extra=(.02,) * 8),
                         "falling 200EMA": zone_stock(top=160), "below the stack": zone_stock(rally=(.003,) * 3)}.items():

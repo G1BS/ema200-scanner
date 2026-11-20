@@ -27,13 +27,13 @@ OTHER = "Others"
 INDUSTRY: dict = {}      # symbol -> NSE industry (from the index constituent files)
 COLS = ["symbol", "segment", "industry", "setup", "setups", "score", "close", "dist", "rsi", "adx", "vol", "rs", "entry_lo", "entry_hi", "stop", "risk", "t1", "t2", "rr_res", "note", "grade"]
 MIN_SCORE = float(os.getenv("MIN_SCORE", 65))              # validated: score >= 65 ranks better out-of-sample
-WATCH_SCORE = float(os.getenv("WATCH_SCORE", 55))
+WATCH_SCORE = float(os.getenv("WATCH_SCORE", 45))
 NEAR_MAX = float(os.getenv("NEAR_MAX", 0.12))               # stay on the agenda: within -3%..+12% of the 200 EMA (validated: edge kept, OOS better)
 B_CAP = 5                                                  # B-grade: proven setup near the 200 EMA but score < MIN_SCORE (validated positive: OOS +0.30/+0.67)
 MIN_RESIST = 1.0                                           # skip if resistance is < 1R above entry
 PROVEN = {"Cross": lambda f: engine.s1_cross(f, guard=False) & (f["upwick"] <= .35), "Breakout": engine.s4_breakout, "Pullback": engine.s4_pullback}
-UNPROVEN = {"Retest": engine.s3_retest, "Approach": engine.s2_approach}      # backtest: no edge -> watch box only
-PRIORITY = ["Cross", "Breakout", "Pullback", "Retest", "Approach"]
+UNPROVEN = {"CrossEarly": engine.s1_early, "Retest": engine.s3_retest, "Approach": engine.s2_approach}      # backtest: no edge -> watch box only
+PRIORITY = ["Cross", "Breakout", "Pullback", "CrossEarly", "Retest", "Approach"]
 MAX_DE = float(os.getenv("MAX_DE", 100))                   # yfinance debtToEquity is in % (100 = 1.0x)
 NOTE_BT = ("Backtest (5y, ~1,900 stocks): Cross, Breakout and Pullback setups beat the average stock by ~+0.3 to +1pp over 10 days, "
            "score 65+ did better out-of-sample. Small edge: size small, use the stop. Approach/Retest showed no edge (watch only).")
@@ -253,7 +253,7 @@ def scan(data: dict, seg: dict | None = None, nifty=None):
     df["grade"] = np.where(~prov, "C", np.where(df["score"] >= MIN_SCORE, "A", "B"))
     best = df[df["grade"] == "A"].sort_values("score", ascending=False).reset_index(drop=True)
     b = df[df["grade"] == "B"].sort_values("score", ascending=False).head(B_CAP)
-    u = df[(df["grade"] == "C") & (df["score"] >= WATCH_SCORE)].sort_values("score", ascending=False).head(4)
+    u = df[(df["grade"] == "C") & (df["score"] >= WATCH_SCORE)].sort_values("score", ascending=False).head(5)
     watch = pd.concat([b, u]).reset_index(drop=True)
     fun.update(scanned=n, A=len(best), B=int((df["grade"] == "B").sum()))
     stats = {"breadth": float(above.mean()) if len(above) else None, "scanned": n, "asof": latest.date(), "n_best": len(best), "n_watch": len(watch), "funnel": fun}
@@ -327,8 +327,8 @@ def funnel_text(f: dict | None) -> str:
             f"{f['room']} with room to resistance → {f['A']} scored ≥{MIN_SCORE:g} (A-grade), {f['B']} B-grade")
 
 
-TYPE = {"Cross": "Crossing", "Breakout": "Trend breakout", "Pullback": "Trend pullback", "Retest": "Bounce", "Approach": "Approaching"}
-ICON = {"Cross": "✅", "Breakout": "📈", "Pullback": "📈", "Retest": "🔄", "Approach": "⏳"}
+TYPE = {"Cross": "Crossing", "CrossEarly": "Crossing (early)", "Breakout": "Trend breakout", "Pullback": "Trend pullback", "Retest": "Bounce", "Approach": "Approaching"}
+ICON = {"Cross": "✅", "CrossEarly": "✅", "Breakout": "📈", "Pullback": "📈", "Retest": "🔄", "Approach": "⏳"}
 
 
 def build_alert(zone: pd.DataFrame, watch=None, base: dict | None = None, failed: list[str] | None = None, total=None,
