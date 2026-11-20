@@ -16,19 +16,20 @@ W = lambda f: f["upwick"] <= .35
 def Z(**kw):
     p = {**E.ZP, "rsi": (50, 80), **kw}
     return lambda f: E.zone(f, p) & W(f)
+NX = dict(xmin=-1, xage=9999)          # truly no 21>50 requirement (21 EMA may still be below the 50)
 VARIANTS = {
     "R0 current Cross (21>50 within 10d, slope>=-0.5%)": Z(),
-    "R1 no 21>50 rule, slope>=-0.5%": Z(xage=9999),
-    "R2 no 21>50 rule, slope>=-1.2%": Z(xage=9999, slope=-.012),
-    "R3 no 21>50 rule, slope>=-1.5%": Z(xage=9999, slope=-.015),
-    "R4 = R2 + RS>=30": lambda f: Z(xage=9999, slope=-.012)(f) & (f["rs"] >= 30),
-    "R5 = R2 + RS>=50": lambda f: Z(xage=9999, slope=-.012)(f) & (f["rs"] >= 50),
-    "R6 = R2 + vol>=2x": Z(xage=9999, slope=-.012, vol=2.0),
-    "R7 = R2, age<=3": Z(xage=9999, slope=-.012, age=3),
-    "R8 = R2, tangle<=3%": Z(xage=9999, slope=-.012, clust=.03),
-    "R9 = R2, tangle<=6%": Z(xage=9999, slope=-.012, clust=.06),
-    "R10 = R2 + 21EMA rising": lambda f: Z(xage=9999, slope=-.012)(f) & f["e21up"],
-    "R11 = R2, dist<=8%": Z(xage=9999, slope=-.012, hi=.08),
+    "N1 no 21>50 at all, slope>=-0.5%": Z(**NX),
+    "N2 no 21>50 at all, slope>=-1.2%": Z(**NX, slope=-.012),
+    "N3 = N2 + vol>=2x": Z(**NX, slope=-.012, vol=2.0),
+    "N4 = N3 + RS>=30": lambda f: Z(**NX, slope=-.012, vol=2.0)(f) & (f["rs"] >= 30),
+    "N5 = N3 + 21EMA rising": lambda f: Z(**NX, slope=-.012, vol=2.0)(f) & f["e21up"],
+    "N6 = N3, tangle<=3%": Z(**NX, slope=-.012, vol=2.0, clust=.03),
+    "N7 = N3, age<=3": Z(**NX, slope=-.012, vol=2.0, age=3),
+    "N8 = N3 + close>21EMA": lambda f: Z(**NX, slope=-.012, vol=2.0)(f) & (f["close"] > f["ema21"]),
+    "N9 = N3, RSI 55-75": Z(**NX, slope=-.012, vol=2.0, rsi=(55, 75)),
+    "N10 = N3 only where 21 EMA still below 50 (CDSL/360ONE type)": lambda f: Z(**NX, slope=-.012, vol=2.0)(f) & (f["a2150"] < 0),
+    "N11 = N10 + vol>=1.5x": lambda f: Z(**NX, slope=-.012, vol=1.5)(f) & (f["a2150"] < 0),
 }
 STOP, TGT, MAXH = 0.05, 0.10, 20
 BUCKET_FEATURES = ["clust_pre", "astack", "dist", "vol3", "rsi", "rs", "rs_chg", "bbw_pct", "slope200", "below120", "hi52", "mom20", "mom60", "ud", "atrp", "clv"]

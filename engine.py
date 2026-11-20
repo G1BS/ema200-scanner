@@ -140,7 +140,7 @@ def zone(f: pd.DataFrame, p: dict | None = None) -> pd.Series:
     21 EMA crossed above the 50 within `xage` bars, volume surge, RSI strong and rising."""
     p = {**Z, **(p or {})}
     s = ((f["dist"].between(p["lo"], p["hi"])) & (f["clust_pre"] <= p["clust"]) & (f["astack"] >= 0) & (f["astack"] <= p["age"])
-         & (f["a2150"] >= 0) & (f["a2150"] <= p["xage"]) & (f[p.get("volcol", "vol3")] >= p["vol"]) & f["rsi"].between(*p["rsi"])
+         & (f["a2150"] >= p.get("xmin", 0)) & (f["a2150"] <= p["xage"]) & (f[p.get("volcol", "vol3")] >= p["vol"]) & f["rsi"].between(*p["rsi"])
          & (f["rsi"] > f["rsi5"]) & (f["slope200"] >= p["slope"]))
     if p.get("rs"):
         s &= f["rs"] >= p["rs"]
@@ -242,7 +242,7 @@ def s4_pullback(f):               # 4b. trend continuation: dip to the 50 EMA in
 
 
 def s1_early(f):                  # 1c. CDSL/360ONE type: tangled EMAs, price breaks the stack on 2x volume, 21 EMA not yet above 50, 200 slope >= -1.2%
-    s = zone(f, {**ZP, "rsi": (50, 80), "xage": 9999, "slope": -.012, "vol": 2.0}) & (f["upwick"] <= .35)
+    s = zone(f, {**ZP, "rsi": (50, 80), "xmin": -1, "xage": 9999, "slope": -.012, "vol": 2.0}) & (f["upwick"] <= .35)
     return s & ~s1_cross(f, guard=False)
 
 
