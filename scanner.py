@@ -11,7 +11,9 @@ import engine
 # ---- Config (override via env) ----
 MIN_BARS = int(os.getenv("MIN_BARS", 300))                 # RS needs 253 bars, features 120 more
 MIN_PRICE = float(os.getenv("MIN_PRICE", 20))
-MIN_AVG_VALUE = float(os.getenv("MIN_AVG_VALUE", 1e7))     # 20d avg traded value in INR (1 crore): tradable names only
+MIN_AVG_VALUE = float(os.getenv("MIN_AVG_VALUE", 1e7))     # 20d AVERAGE traded value (INR)
+MIN_MED_VALUE = float(os.getenv("MIN_MED_VALUE", 5e7))     # 20d MEDIAN traded value: INR 5 crore/day (a median ignores one-day volume spikes)
+MAX_LOCKED = int(os.getenv("MAX_LOCKED", 1))               # max days in 20 with a pinned range (circuit-locked / no trade)
 MAX_STALE_DAYS = 5
 CHUNK = 100
 PICK_MAX = int(os.getenv("PICK_MAX", 10))
@@ -25,7 +27,7 @@ SEGMENTS = [("Nifty 50", "ind_nifty50list.csv"), ("Next 50", "ind_niftynext50lis
             ("Microcap 250", "ind_niftymicrocap250_list.csv")]
 OTHER = "Others"
 INDUSTRY: dict = {}      # symbol -> NSE industry (from the index constituent files)
-COLS = ["symbol", "segment", "industry", "setup", "setups", "score", "close", "dist", "rsi", "adx", "vol", "rs", "entry_lo", "entry_hi", "stop", "risk", "t1", "t2", "rr_res", "note", "grade"]
+COLS = ["symbol", "segment", "industry", "setup", "setups", "score", "close", "dist", "rsi", "adx", "vol", "rs", "entry_lo", "entry_hi", "stop", "risk", "t1", "t2", "rr_res", "note", "grade", "liq"]
 MIN_SCORE = float(os.getenv("MIN_SCORE", 65))              # validated: score >= 65 ranks better out-of-sample
 WATCH_SCORE = float(os.getenv("WATCH_SCORE", 45))
 NEAR_MAX = float(os.getenv("NEAR_MAX", 0.12))               # stay on the agenda: within -3%..+12% of the 200 EMA (validated: edge kept, OOS better)
@@ -221,8 +223,11 @@ def scan(data: dict, seg: dict | None = None, nifty=None):
     fun = {"match": 0, "near": 0, "room": 0}
     for sym, d in ok.items():
         c = d["Close"]
-        if c.iloc[-1] < MIN_PRICE or (c * d["Volume"].fillna(0)).tail(20).mean() < MIN_AVG_VALUE:
+        tv = (c * d["Volume"].fillna(0)).tail(20)
+        if c.iloc[-1] < MIN_PRICE or tv.mean() < MIN_AVG_VALUE or tv.median() < MIN_MED_VALUE:
             continue
+        if int((((d["High"] - d["Low"]) / c).tail(20) < 0.002).sum()) > MAX_LOCKED:
+            continue                                                     # pinned range = circuit-locked / barely trades: you could get stuck
         n += 1
         f = engine.features(d)
         f["rs"] = rs[sym].reindex(f.index)
@@ -247,7 +252,7 @@ def scan(data: dict, seg: dict | None = None, nifty=None):
         rows.append({"symbol": sym, "segment": seg.get(sym, OTHER), "industry": ind or "", "setup": setup, "setups": "+".join(hit), "score": sc,
                      "close": round(float(x["close"]), 2), "dist": round(float(x["dist"]) * 100, 1), "rsi": int(round(x["rsi"])),
                      "adx": int(round(x["adx"])) if x["adx"] == x["adx"] else 0, "vol": round(float(x["vol3"]), 1),
-                     "rs": int(round(x["rs"])) if x["rs"] == x["rs"] else 0, "note": "", **{k: round(v, 2) for k, v in lv.items()}})
+                     "rs": int(round(x["rs"])) if x["rs"] == x["rs"] else 0, "note": "", "liq": round(float(tv.median()) / 1e7, 1), **{k: round(v, 2) for k, v in lv.items()}})
     df = pd.DataFrame(rows, columns=COLS)
     prov = df["setup"].isin(PROVEN)
     df["grade"] = np.where(~prov, "C", np.where(df["score"] >= MIN_SCORE, "A", "B"))
@@ -316,7 +321,8 @@ def px(v) -> str:
 
 def make_note(r, dl: dict) -> str:
     d = dl.get(r.symbol)
-    base = f"RSI {r.rsi} · ADX {r.adx} · vol {r.vol:g}×"
+    liq = getattr(r, "liq", None)
+    base = f"RSI {r.rsi} · ADX {r.adx} · vol {r.vol:g}×" + (f" · liquidity ₹{liq:g} cr/day (1% of it ≈ ₹{liq:g} lakh)" if liq == liq and liq else "")
     return base + (f" · Del {d[0]:.0f}%{'↑' if d[0] >= 1.2 * d[1] else ''}" if d else "")
 
 

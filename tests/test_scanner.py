@@ -39,7 +39,7 @@ def last(d):
 
 class T(unittest.TestCase):
     def setUp(self):
-        scanner.MIN_SCORE, scanner.WATCH_SCORE = 0, 0
+        scanner.MIN_SCORE, scanner.WATCH_SCORE, scanner.MIN_MED_VALUE = 0, 0, 1e7
         scanner.PROVEN, scanner.UNPROVEN = dict(PROVEN0), dict(UNPROVEN0)
 
     def test_cross_setup_fires(self):
@@ -62,6 +62,17 @@ class T(unittest.TestCase):
         g = f.copy(); g["a2150"] = 99; g["slope200"] = -.009                                              # CDSL/360ONE: 21 EMA not yet above 50, gently falling 200
         self.assertFalse(engine.s1_cross(g, guard=False).iloc[-1]); self.assertTrue(engine.s1_early(g).iloc[-1])
         g["vol3"] = 1.6; self.assertFalse(engine.s1_early(g).iloc[-1])                                    # needs 2x volume
+
+    def test_liquidity_gate_uses_median_and_skips_locked(self):
+        spiky = zone_stock(vol=1000); spiky.iloc[-9:-4, spiky.columns.get_loc("Volume")] = 4e6     # 5 spike days: average looks liquid, median does not
+        tv = spiky["Close"] * spiky["Volume"]
+        self.assertGreater(tv.tail(20).mean(), scanner.MIN_AVG_VALUE); self.assertLess(tv.tail(20).median(), scanner.MIN_MED_VALUE)
+        locked = zone_stock(); locked["High"], locked["Low"] = locked["Close"], locked["Close"]    # no intraday range = pinned
+        n = lambda **k: scanner.scan(universe(**k))[2]["scanned"]
+        base = n()
+        self.assertEqual(n(SPIKY=spiky, LOCKED=locked), base)                                       # both rejected by the liquidity gate
+        self.assertEqual(n(OK=zone_stock()), base + 1)
+        self.assertGreater(scanner.scan(universe(OK=zone_stock()))[0].set_index("symbol").loc["OK", "liq"], 0)
 
     def test_rejections(self):
         for name, d in {"no volume": zone_stock(volm=1.0), "extended": zone_stock(extra=(.02,) * 8),
