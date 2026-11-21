@@ -33,8 +33,8 @@ WATCH_SCORE = float(os.getenv("WATCH_SCORE", 45))
 NEAR_MAX = float(os.getenv("NEAR_MAX", 0.12))               # stay on the agenda: within -3%..+12% of the 200 EMA (validated: edge kept, OOS better)
 B_CAP = 5                                                  # B-grade: proven setup near the 200 EMA but score < MIN_SCORE (validated positive: OOS +0.30/+0.67)
 MIN_RESIST = 1.0                                           # skip if resistance is < 1R above entry
-PROVEN = {"Cross": lambda f: engine.s1_cross(f, guard=False) & (f["upwick"] <= .35), "Breakout": engine.s4_breakout, "Pullback": engine.s4_pullback}
-UNPROVEN = {"CrossEarly": engine.s1_early, "Retest": engine.s3_retest, "Approach": engine.s2_approach}      # backtest: no edge -> watch box only
+PROVEN = {"Cross": lambda f: engine.s1_cross(f, guard=False) & (f["upwick"] <= .35), "Breakout": engine.s4_breakout}
+UNPROVEN = {"Pullback": engine.s4_pullback, "CrossEarly": engine.s1_early, "Retest": engine.s3_retest, "Approach": engine.s2_approach}   # no edge among liquid stocks -> grade C
 PRIORITY = ["Cross", "Breakout", "Pullback", "CrossEarly", "Retest", "Approach"]
 MAX_DE = float(os.getenv("MAX_DE", 100))                   # yfinance debtToEquity is in % (100 = 1.0x)
 NOTE_BT = ("Backtest (5y, ~1,900 stocks): Cross, Breakout and Pullback setups beat the average stock by ~+0.3 to +1pp over 10 days, "
