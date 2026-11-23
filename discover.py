@@ -11,10 +11,10 @@ SAMPLE, EMBARGO, COST, BLK = 5, 20, 0.003, 10
 MIN_SUP, TOPK, BH_Q, T_DISC, PLACEBOS = 0.003, 1500, 0.10, 3.5, 2
 META = {"symbol", "date", "di", "industry", "y10", "y20", "cl"}
 LABEL = {"dist": "price vs 200EMA", "ext21": "price vs 21EMA", "d50": "price vs 50EMA", "d100": "price vs 100EMA", "clust": "EMA tangle", "clust_pre": "EMA tangle (15d min)",
-         "astack": "days above EMA stack", "a2150": "days since 21>50", "a50200": "days since 50>200", "slope200": "200EMA slope", "sl21": "21EMA slope", "sl50": "50EMA slope",
+         "age": "days above 200EMA", "eage": "days 21EMA above 200EMA", "astack": "days above EMA stack", "a2150": "days since 21>50", "a50200": "days since 50>200", "slope200": "200EMA slope", "sl21": "21EMA slope", "sl50": "50EMA slope",
          "vol3": "volume x (3d max)", "vol10": "volume x (10d max)", "ud": "up/down volume", "rvol5": "volume x (5d avg)", "rsi": "RSI", "rsi_chg": "RSI change 5d", "adx": "ADX",
          "di_diff": "+DI minus -DI", "macdh": "MACD hist", "clv": "close location", "upwick": "upper wick", "lowwick": "lower wick", "body": "candle body", "gap": "gap",
-         "atrp": "ATR%", "atr_ratio": "ATR10/ATR50", "bbw_pct": "BB width pctile", "sq10": "squeeze (10d)", "hi52": "vs 52w high", "lo52": "vs 52w low", "dd60": "drawdown 60d",
+         "atrp": "ATR%", "atr_ratio": "ATR10/ATR50", "bbw_pct": "BB width pctile", "sq10": "squeeze (10d)", "hi52": "price as % of 52w high", "lo52": "vs 52w low", "dd60": "drawdown 60d",
          "mom5": "5d return", "mom20": "20d return", "mom60": "60d return", "mom120": "120d return", "mom252": "252d return", "ret1": "1d return", "dsh": "days since 52w high",
          "upstreak": "up-day streak", "vwap20d": "price vs VWAP20", "vwap50d": "price vs VWAP50", "v_trend": "volume trend 20/60", "turnover": "log turnover", "below120": "share of 120d below 200EMA",
          "max40dist": "max dist 200EMA (40d)", "lowdist5": "5d low vs 200EMA", "min20dist": "min dist 200EMA (20d)", "whips": "200EMA crosses (60d)", "rs": "RS rating", "rs_chg": "RS change 20d",
@@ -301,7 +301,7 @@ def atom_text(a):
     lab = LABEL.get(c, c)
     if op == "==":
         return f"{lab} = {int(t)}" if c in ("dow", "month", "cl") else f"{lab}"
-    v = f"{t*100:+.1f}%" if c in PCT else f"{t:.2f}"
+    v = f"{t*100:.1f}%" if c == "hi52" else f"{t*100:+.1f}%" if c in PCT else f"{t:.2f}"
     return f"{lab} {'≤' if op == '<=' else '≥'} {v}"
 
 
@@ -446,10 +446,10 @@ def live_matches(data, nifty, ind):
     return g.reset_index().sort_values(["n_rules", "score"], ascending=False).reset_index(drop=True), avoid     # confluence first
 
 
-def report_html(res, asof=""):
+def report_html(res, asof="", universe="all"):
     from html import escape
     f, pl = res["funnel"], res["placebo"]
-    out = [f"<b>🔬 Pattern Discovery · {asof}{' · near-200EMA stocks only' if res.get('universe') == 'near' else ''}</b>",
+    out = [f"<b>🔬 Pattern Discovery · outcomes known to {asof}{' · near-200EMA stocks only' if universe == 'near' else ''}</b>",
            f"Tested {res['n_atoms']} conditions → mined {f['cand']} candidates → {f['val']} held up on validation → <b>{f['test']} confirmed on the untouched test period</b> "
            f"({res['test_period'][0]} to {res['test_period'][1]}).",
            f"Luck check (same process on shuffled returns): {', '.join(str(p['test']) for p in pl)} false confirmations."]
@@ -496,7 +496,7 @@ def main() -> int:
         lines.append(f"{i}. d{r['dir']:+d} s{r['score']:g} x10 {r['x10']*100:+.2f}% x20 {r['x20']*100:+.2f}% t{r['t_test']:.1f} n{r['n']} q+{r['quarters_pos']*100:.0f}% "
                      f"{'NEW' if r['novel'] else 'known'} {r['per_week']:g}/wk | {r['text'][:170]}")
     open("report.md", "w").write("\n".join(lines))
-    ok = scanner.notify(report_html(res, asof)) if os.getenv("DISC_NOTIFY", "1") == "1" else True
+    ok = scanner.notify(report_html(res, asof, universe)) if os.getenv("DISC_NOTIFY", "0") == "1" else True
     f = res["funnel"]
     scanner.INFO[0] = (f"{universe} stk={len(data)} rows={res['rows']} atoms={res['n_atoms']} {P['date'].min().date()} cand={f['cand']} val={f['val']} "
                        f"test={f['test']} plc={[p['test'] for p in res['placebo']]} rules={len(res['rules'])} {time.time()-t0:.0f}s")
