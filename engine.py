@@ -264,6 +264,36 @@ def n_stack_brk(f):               # C. close above 21/50/200 EMAs and the previo
     return ((f["close"] > f["ema21"]) & (f["close"] > f["ema50"]) & (f["close"] > f["ema200"]) & f["brk10h"] & f["vgt20"] & (f["slope200"] >= -.005))
 
 
+# ---------------------------------------------------------------- 200 EMA PRICE-ACTION setups (research only: NOT in SETUPS / scanner until evaluated)
+# Independent of each other; no RSI, no 21/50 crossover. Approaching + Hovering are WATCHLIST only (no buy trigger); the other three need a bullish candle.
+def w_approach(f):                # price ABOVE a rising/flat 200 EMA, 1-5% away, distance shrinking over 3 days
+    return ((f["dist"] > .01) & (f["dist"] <= .05) & (f["slope200"] >= -.005) & (f["dist"] < f["dist"].shift(3)))
+
+
+def w_hover(f):                   # consolidating on the 200 EMA: >= 8 of last 10 closes within +/-1% and today too
+    within = (f["dist"].abs() <= .01).astype(float)
+    return (within.rolling(10).sum() >= 8) & (within == 1)
+
+
+def w_bounce(f, vol=False):       # low touches/approaches the 200 EMA (within 1%), closes above it on a bullish candle; vol=True adds volume > 20d avg
+    s = ((f["low"] / f["ema200"] - 1).abs() <= .01) & (f["close"] > f["ema200"]) & (f["close"] > f["open"])
+    return s & f["vgt20"] if vol else s
+
+
+def w_reclaim(f):                 # was mostly below the 200 EMA (>= 5 of prior 10 closes), first close back above it, bullish candle
+    below = (f["close"] < f["ema200"]).astype(float).rolling(10).mean().shift(1)
+    return (f["age"] == 0) & (below >= .5) & (f["close"] > f["open"])
+
+
+def w_retest(f):                  # broke above 3-60 bars ago and never closed below since; dips back to the EMA (low -1%..+2%); bullish candle
+    return (f["age"].between(3, 60) & (f["low"] / f["ema200"] - 1).between(-.01, .02) & (f["close"] > f["open"]))
+
+
+WATCH_SETUPS = {"APPROACHING_200EMA": w_approach, "HOVERING_200EMA": w_hover, "BOUNCE_200EMA": w_bounce,
+                "RECLAIM_200EMA": w_reclaim, "RETEST_200EMA": w_retest}
+WATCH_ONLY = {"APPROACHING_200EMA", "HOVERING_200EMA"}      # watchlist, not buy signals
+
+
 NEW_SETUPS = {"A Bounce off 200 EMA": n_bounce, "B Trend continuation": n_trend, "C EMA-stack breakout": n_stack_brk}
 
 
