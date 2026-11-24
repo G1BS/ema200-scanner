@@ -81,6 +81,9 @@ def features(d: pd.DataFrame) -> pd.DataFrame:
         "mom20": c / c.shift(20) - 1, "mom60": c / c.shift(60) - 1,
         "sq10": bbw.rolling(120).rank(pct=True).rolling(10).min(),
         "ext20": c / c.shift(1).rolling(20).max() - 1,          # how far above the prior 20-day high (0 = just broke out)
+        "open": o, "high": h, "low": l, "phigh": h.shift(1),      # raw candle (used by the n_* setups)
+        "brk10h": c > h.shift(1).rolling(10).max(),             # close above the previous 10-day high
+        "vgt20": v > v.rolling(20).mean().shift(1),             # volume above its 20-day average
     }, index=d.index)
 
 
@@ -244,6 +247,24 @@ def s4_pullback(f):               # 4b. trend continuation: dip to the 50 EMA in
 def s1_early(f):                  # 1c. CDSL/360ONE type: tangled EMAs, price breaks the stack on 2x volume, 21 EMA not yet above 50, 200 slope >= -1.2%
     s = zone(f, {**ZP, "rsi": (50, 80), "xmin": -1, "xage": 9999, "slope": -.012, "vol": 2.0}) & (f["upwick"] <= .35)
     return s & ~s1_cross(f, guard=False)
+
+
+# ---------------------------------------------------------------- NEW bullish setups (research only: NOT in SETUPS / scanner until out-of-sample is reviewed)
+# Entry for all three = break above the signal (confirmation) candle's high. Each stands alone: no RSI / volume / RS filter unless stated.
+def n_bounce(f):                  # A. pullback bounce off a RISING 200 EMA: low within 1% of it, closes above it on a bullish candle
+    return ((f["close"] > f["ema200"]) & (f["slope200"] > 0) & ((f["low"] / f["ema200"] - 1).abs() <= .01) & (f["close"] > f["open"]))
+
+
+def n_trend(f):                   # B. established trend (21>50>200, 200 rising): dip into the 21/50 EMA zone, then close above previous high
+    touch = (f["low"] / f["ema21"] - 1).between(-.03, .01) | (f["low"] / f["ema50"] - 1).between(-.03, .01)
+    return ((f["ema21"] > f["ema50"]) & (f["ema50"] > f["ema200"]) & (f["slope200"] > 0) & touch & (f["close"] > f["phigh"]))
+
+
+def n_stack_brk(f):               # C. close above 21/50/200 EMAs and the previous 10-day high, volume above 20d average, 200 EMA flat or rising
+    return ((f["close"] > f["ema21"]) & (f["close"] > f["ema50"]) & (f["close"] > f["ema200"]) & f["brk10h"] & f["vgt20"] & (f["slope200"] >= -.005))
+
+
+NEW_SETUPS = {"A Bounce off 200 EMA": n_bounce, "B Trend continuation": n_trend, "C EMA-stack breakout": n_stack_brk}
 
 
 SETUPS = {"1 Fresh cross": s1_cross, "1b Falling-200 reclaim": s1_falling, "2 Approaching": s2_approach,
