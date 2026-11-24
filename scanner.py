@@ -33,7 +33,7 @@ WATCH_SCORE = float(os.getenv("WATCH_SCORE", 45))
 NEAR_MAX = float(os.getenv("NEAR_MAX", 0.12))               # stay on the agenda: within -3%..+12% of the 200 EMA (validated: edge kept, OOS better)
 B_CAP = 5                                                  # B-grade: proven setup near the 200 EMA but score < MIN_SCORE (validated positive: OOS +0.30/+0.67)
 MIN_RESIST = 1.0                                           # skip if resistance is < 1R above entry
-PROVEN = {"Cross": lambda f: engine.s1_cross(f, guard=False) & (f["upwick"] <= .35), "Breakout": engine.s4_breakout}
+PROVEN = {"Cross": lambda f: engine.s1_cross(f, guard=False) & (f["upwick"] <= .35) & (f["vol3"] >= 2.0), "Breakout": engine.s4_breakout}   # volume gate 2.0x (study: OOS +1.00 vs +0.55, 73% of signals kept)
 UNPROVEN = {"Pullback": engine.s4_pullback, "CrossEarly": engine.s1_early, "Retest": engine.s3_retest, "Approach": engine.s2_approach}   # no edge among liquid stocks -> grade C
 PRIORITY = ["Cross", "Breakout", "Pullback", "CrossEarly", "Retest", "Approach"]
 MAX_DE = float(os.getenv("MAX_DE", 100))                   # yfinance debtToEquity is in % (100 = 1.0x)
@@ -345,7 +345,7 @@ def build_alert(zone: pd.DataFrame, watch=None, base: dict | None = None, failed
     b = base.get("best")
     names = zone["symbol"].tolist() if len(zone) else []
     n_a = int((zone["grade"] == "A").sum()) if len(zone) and "grade" in zone else 0
-    out, add = [f"<b>🎯 200 EMA zone · {len(names)} stocks</b> · {n_a} A-grade", "<i>A/B = setup type with backtested edge · C = thesis only, no proven edge</i>"], []
+    out, add = [f"<b>🎯 200 EMA zone · {len(names)} stocks</b> · {n_a} A-grade", "<i>A/B = setup type with backtested edge · C = thesis only, no proven edge</i>", "<i>Trend exit: close below 50 EMA (backtest: best exit; ~1 in 3 trades win, big winners carry it)</i>"], []
     for r in zone.itertuples():
         new = b is None or r.symbol not in b
         if new:
