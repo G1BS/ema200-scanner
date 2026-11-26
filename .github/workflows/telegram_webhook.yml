@@ -1,0 +1,33 @@
+name: telegram-webhook
+# Manual only. Connects / disconnects / checks the Telegram webhook that makes /scan instant (see cloudflare/worker.js).
+# While a webhook is set, Telegram refuses getUpdates, so the 15-minute listen.yml poller must stay disabled. Use action=delete to go back.
+on:
+  workflow_dispatch:
+    inputs:
+      action: { description: "set | delete | info", required: true, default: "info" }
+      url: { description: "Worker URL (for set)", required: false, default: "" }
+      secret: { description: "WEBHOOK_SECRET (for set)", required: false, default: "" }
+permissions:
+  contents: read
+jobs:
+  hook:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - id: h
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          ACTION: ${{ inputs.action }}
+          URL: ${{ inputs.url }}
+          SECRET: ${{ inputs.secret }}
+        run: |
+          api() { curl -s --max-time 30 "https://api.telegram.org/bot${TELEGRAM_TOKEN}/$1" "${@:2}"; }
+          case "$ACTION" in
+            set) out=$(api setWebhook --data-urlencode "url=$URL" --data-urlencode "secret_token=$SECRET" --data-urlencode 'allowed_updates=["message"]' -d drop_pending_updates=true) ;;
+            delete) out=$(api deleteWebhook -d drop_pending_updates=false) ;;
+            *) out=$(api getWebhookInfo) ;;
+          esac
+          res=$(echo "$out" | python3 -c "import sys,json; d=json.load(sys.stdin); r=d.get('result'); print(('ok=%s url=%s pending=%s last_error=%s' % (d.get('ok'), 'set' if r.get('url') else 'none', r.get('pending_update_count'), r.get('last_error_message','none'))) if isinstance(r,dict) else ('ok=%s %s' % (d.get('ok'), d.get('description',''))))" 2>&1 | tr -d '\n' | cut -c1-150)
+          echo "res=$res" >> "$GITHUB_OUTPUT"
+      - name: "result ${{ steps.h.outputs.res }}"
+        run: "true"
