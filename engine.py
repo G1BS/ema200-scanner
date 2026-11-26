@@ -289,6 +289,60 @@ def w_retest(f):                  # broke above 3-60 bars ago and never closed b
     return (f["age"].between(3, 60) & (f["low"] / f["ema200"] - 1).between(-.01, .02) & (f["close"] > f["open"]))
 
 
+# ---------------------------------------------------------------- Pattern-library setups (research only; patterns 02/03/04/06 already exist as RETEST / n_bounce / RECLAIM / n_trend)
+def pl_breakout(f, vol=False):        # P01: spent time below the 200 EMA (>=10 of prior 20 closes), first 1-3 closes above it, decisively (>=1% above)
+    below = (f["close"] < f["ema200"]).astype(float).rolling(20).mean().shift(1)
+    s = f["age"].between(0, 2) & (below >= .5) & (f["dist"] >= .01)
+    return s & f["vgt20"] if vol else s
+
+
+def pl_consol_breakout(f, vol=False):  # P05: held above a flat/rising 200 EMA for 20 bars, 15-day range <= 10%, close breaks above that range
+    hh, ll = f["high"].shift(1).rolling(15).max(), f["low"].shift(1).rolling(15).min()
+    above = (f["close"] > f["ema200"]).astype(float).rolling(20).min().shift(1) == 1
+    s = ((hh - ll) / f["close"] <= .10) & above & (f["slope200"] >= -.005) & (f["close"] > hh)
+    return s & f["vgt20"] if vol else s
+
+
+def pl_cross50(f):                    # P07: 50 EMA crossed above the 200 EMA in the last 3 bars, price above both
+    return f["a50200"].between(0, 3) & (f["close"] > f["ema50"]) & (f["close"] > f["ema200"])
+
+
+def pl_multi_test(f):                 # P09: rising 200 EMA, never closed below it in 40 bars, 2nd+ touch (low within +/-1%) today on a bullish candle
+    touch = ((f["low"] / f["ema200"] - 1).between(-.01, .01)) & (f["close"] > f["ema200"])
+    prior = touch.astype(float).rolling(37).sum().shift(3) >= 1
+    held = (f["close"] < f["ema200"]).astype(float).rolling(40).sum() == 0
+    return touch & prior & held & (f["slope200"] > 0) & (f["close"] > f["open"])
+
+
+def pl_vcp(f):                        # P10: three 10-day ranges each tighter than the last (last <= 8%), above a rising 200 EMA, close breaks the prior 10-day high
+    rng = lambda k: (f["high"].shift(k).rolling(10).max() - f["low"].shift(k).rolling(10).min()) / f["close"]
+    r1, r2, r3 = rng(21), rng(11), rng(1)
+    held = (f["close"] > f["ema200"]).astype(float).rolling(30).min() == 1
+    return (r1 > r2) & (r2 > r3) & (r3 <= .08) & held & (f["slope200"] > 0) & f["brk10h"]
+
+
+def pl_hl_reversal(f, W=40, A=25):    # P08: low L1 -> rebound swing high SH (>=4% up) -> higher low L2 (>=1% above L1) near the 200 EMA (+/-4%) -> close breaks SH for the first time
+    lo, hi, c, e = (f[k].to_numpy(float) for k in ("low", "high", "close", "ema200"))
+    n, out = len(f), np.zeros(len(f), bool)
+    if n >= W:
+        from numpy.lib.stride_tricks import sliding_window_view as sw
+        L, Hh = sw(lo, W), sw(hi, W)
+        r, cols = np.arange(len(L)), np.arange(W)[None, :]
+        good = ~(np.isnan(L).any(1) | np.isnan(Hh).any(1))
+        i1 = np.argmin(np.where(cols < A, L, np.inf), axis=1)
+        ih = np.argmax(np.where((cols > i1[:, None]) & (cols <= W - 4), Hh, -np.inf), axis=1)
+        L1, SH = L[r, i1], Hh[r, ih]
+        L2 = np.where(cols > ih[:, None], L, np.inf).min(1)
+        cl, cp, ee = c[W - 1:], c[W - 2:-1], e[W - 1:]
+        out[W - 1:] = (good & (ih > i1) & (SH >= L1 * 1.04) & (L2 >= L1 * 1.01) & (np.abs(L2 / ee - 1) <= .04) & (L1 <= ee * 1.02) & (cl > SH) & (cp <= SH))
+    return pd.Series(out, index=f.index)
+
+
+LIB_SETUPS = {"P01 BREAKOUT_200": pl_breakout, "P01 BREAKOUT_200 + volume": lambda f: pl_breakout(f, vol=True), "P05 CONSOL_BREAKOUT": pl_consol_breakout,
+              "P05 CONSOL_BREAKOUT + volume": lambda f: pl_consol_breakout(f, vol=True), "P07 CROSS_50_200": pl_cross50, "P08 HIGHER_LOW_REVERSAL": pl_hl_reversal,
+              "P09 MULTI_TEST_200": pl_multi_test, "P10 VCP_BREAKOUT": pl_vcp}
+
+
 WATCH_SETUPS = {"APPROACHING_200EMA": w_approach, "HOVERING_200EMA": w_hover, "BOUNCE_200EMA": w_bounce,
                 "RECLAIM_200EMA": w_reclaim, "RETEST_200EMA": w_retest}
 WATCH_ONLY = {"APPROACHING_200EMA", "HOVERING_200EMA"}      # watchlist, not buy signals
