@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import requests
 import engine
+import trade_assistant
 
 # ---- Config (override via env) ----
 MIN_BARS = int(os.getenv("MIN_BARS", 300))                 # RS needs 253 bars, features 120 more
@@ -184,7 +185,7 @@ def fetch_info(sym: str) -> dict:
     import yfinance as yf
     try:
         i = retry(lambda: yf.Ticker(sym + ".NS").info, tries=2, delay=2)
-        return {"sector": i.get("sector"), "eg": i.get("earningsGrowth"), "de": i.get("debtToEquity")}
+        return {"name": i.get("shortName") or i.get("longName"), "sector": i.get("sector"), "eg": i.get("earningsGrowth"), "de": i.get("debtToEquity")}
     except Exception:
         return {}
 
@@ -273,6 +274,7 @@ def enrich(df: pd.DataFrame) -> pd.DataFrame:
     with ThreadPoolExecutor(6) as ex:
         info = dict(zip(df["symbol"], ex.map(fetch_info, df["symbol"])))
     df = df.copy()
+    df["company"] = [info[s].get("name") or s for s in df["symbol"]]
     df["sector"] = [info[s].get("sector") or "" for s in df["symbol"]]
 
     def fund(s, sec):
@@ -415,6 +417,33 @@ def notify_photo(png: bytes, caption: str) -> bool:
     return False
 
 
+def notify_trade_card(record: dict) -> bool:
+    """Send one deduplicated trade-assistant card with callback buttons."""
+    tok, chat = os.getenv("TELEGRAM_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
+    if not (tok and chat):
+        return True
+    rec = record.get("current_recommendation", record.get("recommendation"))
+    buttons = []
+    if record.get("grade") in ("A", "B") and rec != "expired":
+        buttons.append([
+            {"text": "TAKE TRADE", "callback_data": f"trade|{record['record_id']}|take"},
+            {"text": "SKIP TRADE", "callback_data": f"trade|{record['record_id']}|skip"},
+        ])
+    buttons.append([{"text": "VIEW DETAILS", "callback_data": f"trade|{record['record_id']}|details"}])
+    try:
+        response = requests.post(
+            f"https://api.telegram.org/bot{tok}/sendMessage",
+            json={"chat_id": chat, "text": trade_assistant.card_text(record),
+                  "disable_web_page_preview": True, "reply_markup": {"inline_keyboard": buttons}}, timeout=20)
+        if response.ok:
+            return True
+        NOTE[0] = f"trade card {response.status_code}: {response.text[:100]}"
+    except Exception as e:
+        NOTE[0] = f"trade card {type(e).__name__}"
+    log.error("trade assistant notification failed: %s", NOTE[0])
+    return False
+
+
 # ------------------------------------------------------------------ main
 def main() -> int:
     STAGE[0] = "universe+download"
@@ -449,6 +478,12 @@ def main() -> int:
     stats["n_best"], stats["n_watch"] = len(zone), 0
     asof = stats["asof"]
     stats["nifty"] = nifty_vs_ema(nifty)
+    trade_state, trade_notifications = {}, []
+    try:
+        trade_state, trade_notifications = trade_assistant.update_from_scan(zone.to_dict("records"), data, asof)
+    except Exception as e:
+        NOTE[0] = f"trade assistant tracking {type(e).__name__}"
+        log.exception("trade assistant tracking failed; continuing the original scan alert")
     summary = os.getenv("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as f:
@@ -471,9 +506,18 @@ def main() -> int:
     msg = build_alert(zone, None, base, failed, total, disc if os.getenv("SHOW_DISCOVERY") == "1" else None, stats.get("funnel"))
     cap = f"200 EMA Zone Radar · {asof} · {len(zone)} stocks ({len(best)} A-grade)"
     if pngs and notify_photo(pngs[0], cap):
-        return 7 if not notify(msg) else 4 if failed else 0
-    ok = notify(msg)                                  # text fallback keeps the alert flowing
-    return 3 if not ok else 5 if pngs is None else 6   # 5 = render failed, 6 = photo send failed
+        rc = 7 if not notify(msg) else 4 if failed else 0
+    else:
+        ok = notify(msg)                              # text fallback keeps the alert flowing
+        rc = 3 if not ok else 5 if pngs is None else 6   # 5 = render failed, 6 = photo send failed
+    for record_id in trade_notifications:
+        record = trade_state["records"].get(record_id)
+        if record and notify_trade_card(record):
+            try:
+                trade_assistant.mark_notified(record_id)
+            except Exception:
+                log.exception("could not persist trade-card notification state for %s", record_id)
+    return rc
 
 
 def run() -> int:

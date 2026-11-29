@@ -11,6 +11,8 @@ class T(unittest.TestCase):
         listen.CHAT = CHAT
         self.said, self.calls, self.runs = [], [], []
         listen.say = self.said.append
+        self.tg_calls = []
+        listen.tg = lambda method, **params: self.tg_calls.append((method, params)) or {}
         listen.last_runs = lambda: self.runs
         listen.gh = lambda path, method="GET", body=None: (self.calls.append((path, method, body)) or (204, {}))
 
@@ -40,6 +42,19 @@ class T(unittest.TestCase):
         listen.gh = lambda *a, **k: (403, {})
         listen.handle([self.upd(1, "/scan")])
         self.assertIn("403", self.said[0])
+
+    def test_trade_callback_dispatches_and_acknowledges(self):
+        update = {"update_id": 9, "callback_query": {"id": "cb-1", "from": {"id": int(CHAT)},
+                   "message": {"chat": {"id": int(CHAT)}}, "data": "trade|2026-11-20|ABC|take"}}
+        listen.handle([update])
+        self.assertEqual(self.calls[0][:2], ("actions/workflows/trade.yml/dispatches", "POST"))
+        self.assertEqual(self.calls[0][2]["inputs"]["record_id"], "2026-11-20|ABC")
+        self.assertEqual(self.tg_calls[0][0], "answerCallbackQuery")
+
+    def test_trades_command_requests_stats(self):
+        listen.handle([self.upd(1, "/trades")])
+        self.assertEqual(self.calls[0][:2], ("actions/workflows/trade.yml/dispatches", "POST"))
+        self.assertIn("requested", self.said[0])
 
     def test_empty(self):
         self.assertIsNone(listen.handle([]))

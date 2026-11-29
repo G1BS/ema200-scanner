@@ -4,7 +4,7 @@ import datetime as dt, json, os, sys, urllib.request
 
 TOK, CHAT = os.getenv("TELEGRAM_TOKEN", ""), str(os.getenv("TELEGRAM_CHAT_ID", ""))
 GH, REPO = os.getenv("GITHUB_TOKEN", ""), os.getenv("GITHUB_REPOSITORY", "")
-HELP = "Commands:\n/scan - run the scan now (alert arrives in ~3 min)\n/status - last scan result\n/help - this message"
+HELP = "Commands:\n/scan - run the scan now (alert arrives in ~3 min)\n/status - last scan result\n/trades - trade decision statistics\n/entry SYMBOL PRICE - record an executed entry\n/help - this message"
 SCAN = {"/scan", "scan", "/run", "run"}
 
 
@@ -52,6 +52,28 @@ def start_scan():
     say("🔎 Scan started. Alert in ~3 minutes." if code == 204 else f"⚠️ Could not start the scan (GitHub error {code}).")
 
 
+def trade_action(action, record_id="", symbol="", price=""):
+    inputs = {"action": action, "record_id": record_id, "symbol": symbol, "price": price}
+    code, _ = gh("actions/workflows/trade.yml/dispatches", "POST", {"ref": "main", "inputs": inputs})
+    return code == 204
+
+
+def callback(q):
+    chat = str((q.get("message") or {}).get("chat", {}).get("id", q.get("from", {}).get("id", "")))
+    if chat != CHAT:
+        return
+    parts = (q.get("data") or "").split("|")
+    if len(parts) != 4 or parts[0] != "trade":
+        tg("answerCallbackQuery", callback_query_id=q.get("id"), text="Unknown trade action.")
+        return
+    record_id, action = f"{parts[1]}|{parts[2]}", parts[3]
+    if action not in ("take", "skip", "details"):
+        tg("answerCallbackQuery", callback_query_id=q.get("id"), text="Unknown trade action.")
+        return
+    accepted = trade_action(action, record_id)
+    tg("answerCallbackQuery", callback_query_id=q.get("id"), text="Request recorded." if accepted else "Could not queue the request.")
+
+
 def status():
     runs = last_runs()
     if not runs:
@@ -66,6 +88,10 @@ def handle(updates):
     """Returns highest update_id handled. Scan requests in one batch collapse into one scan."""
     scan = False
     for u in updates:
+        q = u.get("callback_query")
+        if q:
+            callback(q)
+            continue
         m = u.get("message") or {}
         if str(m.get("chat", {}).get("id")) != CHAT:         # ignore everyone but the owner
             continue
@@ -74,6 +100,15 @@ def handle(updates):
             scan = True
         elif t == "/status":
             status()
+        elif t in ("/trades", "/trade_stats"):
+            say("📊 Trade statistics requested." if trade_action("stats") else "⚠️ Could not request trade statistics.")
+        elif t == "/entry":
+            parts = (m.get("text") or "").strip().split()
+            if len(parts) == 3 and parts[1].replace("-", "").replace("&", "").isalnum():
+                ok = trade_action("entry", symbol=parts[1].upper(), price=parts[2])
+                say("📝 Entry update queued." if ok else "⚠️ Could not record the entry.")
+            else:
+                say("Usage: /entry SYMBOL PRICE")
         else:
             say(HELP)
     if scan:
@@ -84,7 +119,7 @@ def handle(updates):
 def main():
     if not (TOK and CHAT and GH and REPO):
         print("missing configuration"); return 1
-    ups = tg("getUpdates", timeout=0, allowed_updates=["message"]).get("result", [])
+    ups = tg("getUpdates", timeout=0, allowed_updates=["message", "callback_query"]).get("result", [])
     if ups:
         last = handle(ups)
         tg("getUpdates", offset=last + 1, timeout=0)         # acknowledge so they are not processed twice

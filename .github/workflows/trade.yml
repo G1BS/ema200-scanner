@@ -1,0 +1,33 @@
+name: trade-decision
+on:
+  workflow_dispatch:
+    inputs:
+      action: { description: "take | skip | details | stats | entry", required: true }
+      record_id: { description: "Assistant setup ID", required: false, default: "" }
+      symbol: { description: "NSE symbol for /entry", required: false, default: "" }
+      price: { description: "Actual fill price for /entry", required: false, default: "" }
+permissions:
+  contents: read
+concurrency:
+  group: ema200-trade-state
+  cancel-in-progress: false
+jobs:
+  record:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: state
+          key: shortlist-${{ github.run_id }}
+          restore-keys: shortlist-
+      - name: Record trade decision or report
+        env:
+          ACTION: ${{ inputs.action }}
+          RECORD_ID: ${{ inputs.record_id }}
+          SYMBOL: ${{ inputs.symbol }}
+          PRICE: ${{ inputs.price }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python3 trade_assistant.py "$ACTION" --record-id "$RECORD_ID" --symbol "$SYMBOL" --price "$PRICE"
