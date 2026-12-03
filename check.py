@@ -15,6 +15,23 @@ def why(f):
     return ", ".join(k for k, v in checks.items() if not v) or "none"
 
 
+def explain(f, d, dt):
+    """Per-day gates for E2E-type cases: liquidity, Retest (bounce) and Approach conditions that failed."""
+    x = f.loc[dt]
+    ix = f.index.get_loc(dt)
+    tv = (d["Close"] * d["Volume"]).iloc[max(0, ix - 19): ix + 1]
+    locked = int((((d["High"] - d["Low"]) / d["Close"]).iloc[max(0, ix - 19): ix + 1] < 0.002).sum())
+    liq = float(tv.median()) / 1e7
+    r2 = float(f["rsi"].iloc[ix - 2]) if ix >= 2 else x.rsi
+    ret = {"was>=6% above200 (40d)": x.max40dist >= .06, "5d low touched 200EMA": -.03 <= x.lowdist5 <= .015, "close 0-6% above 200": 0 <= x.dist <= .06,
+           "200 rising": x.slope200 > 0, "green candle": bool(x.bullc), "strong close": x.clv >= .6, "RSI up vs 2d": x.rsi > r2, "vol>=1x": x.vol3 >= 1.0}
+    app = {"0-3% under 200": -.03 <= x.dist <= -.003, "above 21EMA": x.close > x.ema21, "21EMA rising": x.sl21 > 0, "RSI 45-65": 45 <= x.rsi <= 65,
+           "RSI rising": x.rsi > x.rsi5, "200 slope ok": x.slope200 >= -.01}
+    fail = lambda m: ", ".join(k for k, v in m.items() if not v) or "none"
+    return (f"| {dt.date()} | {x.dist*100:+.1f}% | ₹{liq:.1f}cr/{'PASS' if liq >= scanner.MIN_MED_VALUE / 1e7 else 'FAIL'} | {locked} | {int(x.slope200*1000)/10:+.1f}% | "
+            f"{engine.quality(f.loc[:dt].tail(1)).iloc[0]:.0f} | {fail(ret)} | {fail(app)} |")
+
+
 def main(syms):
     data = scanner.download(scanner.load_universe())
     for s in [x.split(":")[0] for x in syms]:            # ETFs etc. outside the equity list
@@ -43,6 +60,10 @@ def main(syms):
         hit = [k for k, fn in ALL.items() if bool(fn(t).iloc[-1])]
         liq = float((d["Close"] * d["Volume"]).tail(20).mean()) >= scanner.MIN_AVG_VALUE
         if win.get(s):
+            days.append("| Date | vs 200EMA | Liquidity (median 20d) | locked days | 200 slope | Score | Retest fails | Approach fails |")
+            days.append("|---|---|---|---|---|---|---|---|")
+            for dt_ in f.loc[win[s][0]:win[s][1]].index:
+                days.append(explain(f, d, dt_))
             fl = {k: fn(f) for k, fn in ALL.items()}
             q = engine.quality(f)
             for dt_ in f.loc[win[s][0]:win[s][1]].index:
