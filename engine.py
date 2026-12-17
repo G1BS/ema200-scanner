@@ -369,3 +369,14 @@ def quality(f: pd.DataFrame) -> pd.Series:
     space = ((f["res40"] / f["close"] - 1) >= 2 * risk) | (f["close"] > f["res40"])
     rk = 8 * b(risk <= .05) + 5 * b((risk > .05) & (risk <= .08)) + 7 * b(space)
     return (ema + vol.clip(upper=15) + mom.clip(upper=20) + rs.clip(upper=15) + pa + rk).round(1)
+
+
+def s5_touch(f, dip=-.06, peak=.15, band=(-.01, .06), confirm=True, rs=0):
+    """E2E-type: uptrend stock (200 EMA rising, was >= peak above it in 40d) pulls back to the 200 EMA (5d low within `dip`..+2%), then closes back near it.
+    confirm = green candle with a strong close."""
+    s = (f["slope200"] > 0) & (f["max40dist"] >= peak) & f["lowdist5"].between(dip, .02) & f["dist"].between(*band)
+    if confirm:
+        s &= f["bullc"] & (f["clv"] >= .6)
+    if rs:
+        s &= f["rs"] >= rs
+    return s

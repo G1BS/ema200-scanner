@@ -19,9 +19,20 @@ def Z(**kw):
 s1 = lambda f: E.s1_cross(f, guard=False) & (f["upwick"] <= .35)
 brk, pul = E.s4_breakout, E.s4_pullback
 near = lambda f: (f["dist"] <= .12) & (f["dist"] >= -.03)
+E = engine
+T = E.s5_touch
 VARIANTS = {
-    "Cross": s1, "Trend breakout (near 200EMA)": lambda f: brk(f) & near(f), "Trend pullback (near 200EMA)": lambda f: pul(f) & near(f),
-    "SET near200 (A+B)": lambda f: (s1(f) | brk(f) | pul(f)) & near(f),
+    "REF Retest (current rule)": E.s3_retest,
+    "T0 hover only (no confirm), dist -4..+4%": lambda f: T(f, confirm=False, band=(-.04, .04)),
+    "T1 bounce confirmed, dist -1..+6%, dip to -6%": lambda f: T(f),
+    "T1b same, dip only to -3%": lambda f: T(f, dip=-.03),
+    "T2 = T1 + RSI rising": lambda f: T(f) & (f["rsi"] > f["rsi5"]),
+    "T3 = T1 + volume>=1.2x": lambda f: T(f) & (f["vol3"] >= 1.2),
+    "T4 = T1 + RS>=50": lambda f: T(f, rs=50),
+    "T5 = T1, was >=25% above": lambda f: T(f, peak=.25),
+    "T6 = T1, was >=10% above": lambda f: T(f, peak=.10),
+    "T7 = T1 + 21EMA below 50EMA": lambda f: T(f) & (f["ema21"] < f["ema50"]),
+    "T8 bounce, dist -4..+6% (also first day back)": lambda f: T(f, band=(-.04, .06)),
 }
 STOP, TGT, MAXH = 0.05, 0.10, 20
 BUCKET_FEATURES = ["clust_pre", "astack", "dist", "vol3", "rsi", "rs", "rs_chg", "bbw_pct", "slope200", "below120", "hi52", "mom20", "mom60", "ud", "atrp", "clv"]
